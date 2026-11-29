@@ -190,7 +190,7 @@ One loop — observe → propose → apply → verify → revert — on your Pos
   `nlq apply` / `nlq reject`, and the MCP door, `nlqdb_connect_database` /
   `nlqdb_list_proposals` / `nlqdb_apply_proposal` / `nlqdb_reject_proposal`;
   all four doors are live, hosted `mcp.nlqdb.com` and stdio `@nlqdb/mcp`
-  0.4.0 alike; verify
+  0.4.0 and later alike; verify
   runs on its own once an applied proposal's 72 h window has passed; on D1
   all four doors attach, apply and reject, the observe job proposes from
   the workload, and verify auto-reverts a regression), tested in CI

@@ -1,79 +1,77 @@
-# Weekly review — 2026-11-22
+# Weekly review — 2026-11-29
 
 Current-state audit of `/daily` (≤ 4 KB, overwritten weekly). Window
-11-15 → 11-22: runs 293–304 (#1283–#1292, #1297) plus #1298 and 2 bot
-PRs. Focus set: **LogSnag logs this month, 2,023 / 2,500 → pages only.**
+11-22 → 11-29: runs 305–316 (#1300–#1305, #1307–#1308, #1310–#1311,
+#1313, #1320), #1306, #1309, #1312 and 4 bot PRs. Focus set: **page-1
+`/solve` CTR, 1.6 % (3 / 187) → up.**
 
-## Worst: sign-in went down twice (check 1)
+## Worst: the only movable number slid, the engine lane sat idle (check 1)
 
-`bun scripts/cf-quota.ts` (re-run today): D1 11-18 **133.5 M = 2,671 %**
-(`swiss-prices-comparison`, not nlqdb); KV writes 11-21 **1,236 = 124 %**
-(a scanner, one Better Auth KV write per request). Each took signed-in
-`app.nlqdb.com` down until 00:00 UTC. #1297 moved per-IP limits to the
-edge binding; the D1 hog is mailbox #1 (4 d). rateme12 alone read 2.82 M
-(56 %) on 11-20. LogSnag hit 81 % of its cap on 11-21: the focus.
+No `GLOBAL-025` alert fired, and ops held: `bun scripts/cf-quota.ts`
+(re-run today) reads D1 42–57 % and KV writes 7–8 % on every day from
+11-23 to 11-28, with no outage (two last week). But GSC 28 d clicks went
+**22 (11-07) → 11 (11-21) → 8** (`bun scripts/gsc-pull.ts` today, 28 d
+to 11-27: 813 impr, pos 24.9), and 6 of them land on
+`/security/hall-of-fame/`, not a DBA page. Engine KPIs A–C didn't move:
+every sequence box is ⛔ on the founder.
 
-## Monoculture (check 2): the sequence ran dry
+## Monoculture (check 2): half the runs were nulls
 
-2 runs engine (293–294), 4 SEO (295–298), 2 instrument (299–300, one
-PR), 4 nulls (301–304). Last focus, KPI B on rateme12's D1, stayed **0**: Tier 1
-finds no missing index, and the box is ⛔ on the founder (#2 spike call,
-3 d overdue; #3 recruit re-gate). The null rule worked: no busywork.
+12 runs: 6 nulls (307–310, 315–316), 3 CLI install fixes found on walks
+(312–314), 2 LogSnag (305–306, last week's focus, met), 1 SEO (311). The
+null rule held: no busywork, and run 310 filed the one four-null proposal
+(mailbox #4). The lever is the founder's queue: the spike call (#3) is
+10 d past its 11-19 due date.
 
 ## Delta integrity (check 5): held
 
-| Claim | Re-run |
+| Claim | Re-run today |
 |---|---|
-| `/solve` literal markdown 0/44 (#1287) | `solve.test.ts` 20/20 pass |
-| DBA `/solve` pages 3/3 (#1288) | 3 slugs in `solve.ts`, 44 total |
-| rateme12 Tier 1 0 proposals (#1284) | CI 11-21 21:04, job 136984006533: 0; KPI A 317 ms |
-| D1 11-18 133.5 M, 11-20 4.39 M (#1289) | same |
+| LogSnag rows 25 → 21, pushes 21 → 2 (#1300) | `logsnag-pager-walk.ts`: 25 / 21 / 2 |
+| Binaries stamped with their version (#1308) | v0.1.33 tarball: `nlq 0.1.33 (curl-sh, linux/amd64)` |
+| npm `nlq` = latest release (#1310) | `npm view @nlqdb/cli`: 0.1.33 = tag v0.1.33 |
+| `/install/latest.json` serves the manifest (#1311) | 302 → `{"version":"0.1.33",…}` |
+| GSC 833 impr / 9 clicks (#1320) | 813 / 8 one day on: consistent |
 
-Row 14b said KV 11-21 = 1,000 (100 %), read mid-day; the day closed at
-1,236. Row 22's served share swings with the window (61.2 → 39.9 %).
+The 11-22 focus named LogSnag's monthly count (2,023 / 2,500) but no run
+re-read it live: the walk proves the mechanism, not the count.
+`latest.json`'s `url_template` uses `{os}_{arch}` while the assets are
+named `linux_x86_64` / `macOS_arm64`; no code reads it today.
 
 ## Inert output (check 3)
 
-Rows EA, EB and 16 are still run changelogs (flagged 11-15, unfixed);
-14a/14b now list every day. Next run that touches them keeps one value +
-range. Four null PRs each re-printed the same paragraph.
+Six null PRs each re-printed the header and the same paragraph. Row EA's
+spike reads, flagged two weeks running, are now one range (this PR); row
+16 and 14a still list every run or day.
 
 ## Dark metrics (check 4)
 
-Row 16 (spike pass/fail) is due since 11-19: mailbox #2. Row 15 (E2E
-freshness) 0 since 10-22: agent-dispatchable, but its suites call the
-free LLMs (`daily.md` rule 3). Rows 2/3/13 measure `/v1/ask`, which the
-deletion series removes.
+Row 16 (spike pass/fail): mailbox #3, 16 d. Row 15 (E2E freshness) 0
+since 10-22. Rows 12–13 (API errors, p50/p95) carried since 07-27 for
+want of Workers analytics; `cf-quota.ts` already reads Cloudflare's
+GraphQL with the env token, so the gap is agent-fixable once a box wants
+it. Rows 2/3 measure `/v1/ask`, which the deletion series removes.
 
 ## Prompt drift (check 6)
 
-Every ID, path and script in `daily.md` and `weekly.md` resolves.
-`ROADMAP.md` gained §0 fix-first (#1298); `daily.md` step 2 listed only
-phases 1a → 3, `weekly.md` output 1 "1 → 2 → 3". This PR adds phase 0 to
-both.
+Every `GLOBAL`/`SK` ID, path and link in `daily.md` and `weekly.md`
+resolves. `ROADMAP.md` now holds no §0 or §1a box (both done), which
+`daily.md` step 2's phase list still names: correct, since runs file §0
+boxes when a walk finds one. No `daily.md` change.
 
 ## README roadmap (check 7)
 
-Spike line: "kept at 72 h" → held at 228 h, 2.0 ms. rateme12 line: "Tier 1
-reads joins next" was done in run 294 and found no missing index;
-rewritten.
+Markers hold against shipped reality; "Now" names the live focus. Fixed:
+stdio `@nlqdb/mcp` "0.4.0" → "0.4.0 and later" (npm serves 0.5.0).
 
 ## Free-model roster (check 8)
 
-Plan chain: groq-qwen `qwen3.8-27b` → gemini `3.8-flash` → cerebras
-`gpt-oss-120b` → groq `gpt-oss-120b` → workers-ai `llama-3.3-70b` →
-openrouter `nemotron-3-ultra:free` → mistral `codestral`.
-
-- Workers AI's free catalog lists `@cf/qwen/qwen3.8-27b`, `gpt-oss-120b`
-  and `glm-5.3` (API list, today); each beats `llama-3.3-70b`
-  ([free-llm.com 11-18](https://free-llm.com/guides/free-llm-apis-november-2026-what-changed)).
-  Their schema answers in `choices[]`, which `workers-ai.ts` doesn't
-  parse.
-- `gemini-4-hydrogen` is free from 11-12
-  ([pricing](https://aistudio.google.com/docs/pricing),
-  [apidog](https://apidog.com/blog/gemini-4-hydrogen-free/)), and our key
-  lists it. Its RPD isn't published.
-- Not swapped here: both keys exist, but each needs a parser or leg plus
-  a live walk (`daily.md` rule 3), on `/v1/ask`, whose deletion scope is
-  🔒 (mailbox #7). Check 8 and `GLOBAL-043`'s depth-only rule disagree
-  until that lock. No mailbox bullet.
+Plan chain unchanged: groq-qwen `qwen3.8-27b` → gemini → cerebras
+`gpt-oss-120b` → groq `gpt-oss-120b` → workers-ai → openrouter →
+mistral `codestral`. Today's search
+([OpenRouter, 2026](https://openrouter.ai/blog/tutorials/free-llm-apis-compared/),
+[awesome-freellm-apis](https://github.com/open-free-llm-api/awesome-freellm-apis))
+adds nothing past last week's two candidates (Workers AI `qwen3.8-27b`,
+`gemini-4-hydrogen`). Both keys exist, but both swaps are `/v1/ask` work,
+🔒 by mailbox #7, so they wait. Check 8 and `GLOBAL-043`'s depth-only rule
+stay in tension until that lock. No mailbox bullet.
