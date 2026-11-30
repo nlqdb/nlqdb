@@ -16,7 +16,7 @@ run. Current state only — no changelog. History: `git log` +
 **Top `blocked-by-human` bullet:** **Stop `swiss-prices-comparison` draining the shared D1 read cap** (12 d, since 11-18). Queue **depth 14**. Open PRs at step 0: 0 (0 drafts).
 **Dark (rule 8, reported not pulled):** engine **#8 BIRD 0.5382** (117 d) / **#9 Spider 0.2222** (124 d, async multi-window resume); rows **#4/#5** stranger-dependent (N=0 until launch); row **#15** opencheck lane (remedy costs money ⇒ rule 4).
 **Anti-rut (rule 7):** suspended while the `daily.md` step-2 sequence runs.
-**Rule 6:** at `8ec29fe` (#1324) CI, Security, Release npm, docs→memory re-sync and Dogfood write passed 11-30 08:47 UTC; at `cafb0b4` (#1319) every Deploy (API, Canary, MCP, web, docs, elements, events-worker, coming-soon) passed 11-28 08:44 UTC (docs-only merges since). Main green — no fix-first lever.
+**Rule 6:** at `8ec29fe` (#1324) CI, Security, Release npm, docs→memory re-sync and Dogfood write passed 11-30 08:51 UTC; at `cafb0b4` (#1319) every Deploy (API, Canary, MCP, web, docs, elements, events-worker, coming-soon) passed 11-28 08:44 UTC (docs-only merges since). Main green — no fix-first lever.
 
 | # | Metric | Value | Target / note |
 |---|--------|-------|------|
