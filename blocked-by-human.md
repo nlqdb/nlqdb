@@ -30,7 +30,11 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   and #1288's Deploy API, Deploy — Canary and CI's rateme12 attach job went
   red (re-run at 14:44 UTC, still refused). `bun scripts/cf-quota.ts`
   reads the headroom each run (nlqdb itself: 0.4–2.0 M/day). Any day it
-  reads ≥ 5 M again takes nlqdb down.
+  reads ≥ 5 M again takes nlqdb down. **12-02 it did:** another
+  project's D1, `successful`, read 8.39 M rows (0.96 M on 11-23); the
+  account hit 10.22 M = 204 % by 20:41 UTC and nlqdb's D1 refused reads
+  (7500) until 00:00 UTC. Options (a) and (b) below cover
+  `swiss-prices-comparison` only.
 - **Ask:** recommended (a) — shared cap, one hog · nlqdb isolated for good
   · none, both stay free · fix its query instead. Options: (a) move
   `swiss-prices-comparison` to its own free Cloudflare account; (b) have
