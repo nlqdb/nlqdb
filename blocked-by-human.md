@@ -23,9 +23,9 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
 ## Stop other projects draining the shared D1 read cap
 
 - **Type:** account action · ⏱ ~5 min · since 2026-11-18
-- **Done so far:** on 11-18 that D1 database (not nlqdb's) read **132.9 M
-  rows** (589 k on 11-17), 26× the account's 5 M/day free cap. Every D1
-  query on the account then failed with code 7500: **signed-in
+- **Done so far:** on 11-18 `swiss-prices-comparison`'s D1 (not nlqdb's)
+  read **132.9 M rows** (589 k on 11-17), 26× the account's 5 M/day free
+  cap. Every D1 query on the account then failed with code 7500: **signed-in
   `app.nlqdb.com` requests 500/503 (`auth_unavailable`) until 00:00 UTC**,
   and #1288's Deploy API, Deploy — Canary and CI's rateme12 attach job went
   red (re-run at 14:44 UTC, still refused). `bun scripts/cf-quota.ts`
@@ -77,9 +77,9 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   The same Cloudflare account holds D1 apps nlqdb doesn't watch (`omer-board`
   a steady 0.7–0.85 M a day); two have a spike day past rateme12:
   `swiss-prices-comparison` (**132.9 M rows** on 11-18, the outage; 0.3–0.6 M
-  a day since 11-17, ≤ 0.02 M before) and `successful` (0.96 M on 11-23, top
-  reader; ≤ 0.31 M other days) — the heavy reads the
-  loop targets. `bun scripts/cf-quota.ts` already reads their rows-read totals.
+  a day since 11-17, ≤ 0.02 M before) and `successful` (0.96 M on 11-23;
+  **8.39 M on 12-02**, the second cap breach) — the heavy reads the loop
+  targets. `bun scripts/cf-quota.ts` already reads their rows-read totals.
   Run 310's four-null proposal (`daily.md` step 2); not self-executed.
 - **Ask:** recommended (a) — heavy reads, read-only · KPI B, outage root ·
   another repo's prod DB · wait for builders. Options: (a) attach those two
