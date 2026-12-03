@@ -20,7 +20,7 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   context · benefits · risks · alternatives, ≤ 5 words each>
 -->
 
-## Stop `swiss-prices-comparison` draining the shared D1 read cap
+## Stop other projects draining the shared D1 read cap
 
 - **Type:** account action · ⏱ ~5 min · since 2026-11-18
 - **Done so far:** on 11-18 that D1 database (not nlqdb's) read **132.9 M
@@ -32,13 +32,13 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   reads the headroom each run (nlqdb itself: 0.4–2.0 M/day). Any day it
   reads ≥ 5 M again takes nlqdb down. **12-02 it did:** another
   project's D1, `successful`, read 8.39 M rows (0.96 M on 11-23); the
-  account hit 10.22 M = 204 % by 20:41 UTC and nlqdb's D1 refused reads
-  (7500) until 00:00 UTC. Options (a) and (b) below cover
-  `swiss-prices-comparison` only.
-- **Ask:** recommended (a) — shared cap, one hog · nlqdb isolated for good
-  · none, both stay free · fix its query instead. Options: (a) move
-  `swiss-prices-comparison` to its own free Cloudflare account; (b) have
-  that repo's agent cut the query reading 133 M rows/day. Reply in chat.
+  account closed at 10.32 M = 206 % and nlqdb's D1 refused reads (7500)
+  until 00:00 UTC.
+- **Ask:** recommended (a) — shared cap, two hogs · nlqdb isolated for good
+  · none, all stay free · fix their queries instead. Options: (a) move
+  `swiss-prices-comparison` and `successful` to their own free Cloudflare
+  account; (b) have each repo's agent cut its heavy query (133 M and
+  8.4 M rows/day). Reply in chat.
 
 ## Rotate `LOGSNAG_TOKEN` — it shipped in every page until run 306
 
