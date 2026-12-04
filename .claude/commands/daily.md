@@ -233,7 +233,7 @@ PR body must name: the number moved, before → after values, the GLOBAL-025
 KPI advanced, and that none degrade.
 **A PR whose body names no measured delta does not merge**, with one
 exception: a null run's PR (step 2) ships only the step-1 scorecard update
-(plus any step-3 queue edit) and names the recorded finding in place of a delta. Ending without a delta
+and names the recorded finding in place of a delta. Ending without a delta
 for any other reason means the measurement is broken — ship the measurement
 fix instead. Open the PR without asking for permissions.
 

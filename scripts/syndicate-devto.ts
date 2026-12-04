@@ -105,6 +105,8 @@ async function curlRequest(
   args.push("-H", `@${reqHdrFile}`);
   if (body !== undefined) args.push("--data-binary", "@-");
   args.push(url);
+  // die() exits the process, which skips `finally`, so a curl failure is carried past the cleanup.
+  let failure = "";
   try {
     const lines = Object.entries(headers).map(([k, v]) => `${k}: ${v}\n`);
     await writeFile(reqHdrFile, lines.join(""), { mode: 0o600, flag: "wx" });
@@ -116,15 +118,19 @@ async function curlRequest(
     const status = Number((await new Response(proc.stdout).text()).trim());
     const err = (await new Response(proc.stderr).text()).trim();
     await proc.exited;
-    if (proc.exitCode !== 0) die(`curl ${method} ${url} failed (exit ${proc.exitCode}): ${err}`);
-    const text = await Bun.file(bodyFile).text();
-    const retryRaw = (await Bun.file(hdrFile).text()).match(/^retry-after:\s*(\d+)/im)?.[1];
-    return { status, retryAfter: retryRaw ? Number(retryRaw) : null, text };
+    if (proc.exitCode !== 0) {
+      failure = `curl ${method} ${url} failed (exit ${proc.exitCode}): ${err}`;
+    } else {
+      const text = await Bun.file(bodyFile).text();
+      const retryRaw = (await Bun.file(hdrFile).text()).match(/^retry-after:\s*(\d+)/im)?.[1];
+      return { status, retryAfter: retryRaw ? Number(retryRaw) : null, text };
+    }
   } finally {
     await unlink(reqHdrFile).catch(() => {});
     await unlink(hdrFile).catch(() => {});
     await unlink(bodyFile).catch(() => {});
   }
+  die(failure);
 }
 
 // A 429 means dev.to created nothing, so even the article POST retries safely.
