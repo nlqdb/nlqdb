@@ -23,7 +23,8 @@ Bet: [`GLOBAL-043`](docs/decisions/GLOBAL-043-attach-first-autonomous-dba.md);
 its roadmap, [`docs/ROADMAP.md`](docs/ROADMAP.md), is the work queue, run by `/daily` step 2 (1a attach build on
 synthetic DBs → 1b Postgres spike + rateme12 D1 attach,
 [`002`](docs/history/dogfood-iterations/002-rateme12-attach.md) → 2 deletion
-series → 3 playbook). Depth only; Show HN waits on the love gate.
+series → 3 playbook). Engine depth only; the content & acquisition lane runs
+alongside; Show HN waits on the love gate.
 
 ## 2. Firm calls — do not re-litigate
 
@@ -112,9 +113,9 @@ supported; else read manually before editing.)
 | `packages/nlqdb-swift/**` | retired (`GLOBAL-043`) — `docs/features/sdk-swift/FEATURE.md` |
 | `packages/mcp/**`, `apps/mcp/**` | `docs/features/mcp-server/FEATURE.md` |
 | `apps/web/**` (onboarding, anonymous mode) | `docs/features/web-app/FEATURE.md` |
-| `apps/web/src/data/competitors.ts`, `apps/web/src/pages/vs/**`, `apps/web/src/pages/llms.txt.ts` | SEO lane (`GLOBAL-043`, amended 2026-11-07) — `docs/features/comparison-pages/FEATURE.md` |
-| `apps/web/src/data/solve.ts`, `apps/web/src/pages/solve/**` | SEO lane (`GLOBAL-043`, amended 2026-11-07) — `docs/features/solve-pages/FEATURE.md` |
-| `apps/web/src/data/blog.ts`, `apps/web/src/pages/blog/**`, `apps/web/src/lib/inline-md.ts` | SEO lane (`GLOBAL-043`, amended 2026-11-07) — `docs/features/blog/FEATURE.md` |
+| `apps/web/src/data/competitors.ts`, `apps/web/src/pages/vs/**`, `apps/web/src/pages/llms.txt.ts` | content & acquisition lane (`GLOBAL-043`) — `docs/features/comparison-pages/FEATURE.md` |
+| `apps/web/src/data/solve.ts`, `apps/web/src/pages/solve/**` | content & acquisition lane (`GLOBAL-043`) — `docs/features/solve-pages/FEATURE.md` |
+| `apps/web/src/data/blog.ts`, `apps/web/src/pages/blog/**`, `apps/web/src/lib/inline-md.ts` | content & acquisition lane (`GLOBAL-043`) — `docs/features/blog/FEATURE.md` |
 | `apps/api/src/db-create/presets/agent-memory-v1.ts`, `apps/api/src/memory/**`, `tools/docs-memory/**`, `nlqdb_remember`/`nlqdb_recall` MCP tools | retired (`GLOBAL-043`) — `docs/features/agent-memory-pivot/FEATURE.md` |
 | expert-knowledge platform ("Become AI" marketplace): `docs/features/expert-knowledge-platform/**`, `apps/api/src/grants.ts` + `/v1/grants` routes | retired (`GLOBAL-043`) — `docs/features/expert-knowledge-platform/FEATURE.md` |
 | `apps/web/src/onboarding/**`, signup flow, first-query path | `docs/features/onboarding/FEATURE.md` |

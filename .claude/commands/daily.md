@@ -50,10 +50,11 @@ This loop's job is to advance the current
 dogfood iteration — read its brief
 [`002-rateme12-attach.md`](../../docs/history/dogfood-iterations/002-rateme12-attach.md)
 first (001, the migrate plan, is retired) — and, when one ends, log its retro and clean up before the next.
-Acquisition, content and the EK track are paused (`GLOBAL-043`): no channel,
-content or marketplace lever; existing pages stay live — **except the SEO
-lane** (founder, 2026-11-07): its own [`ROADMAP.md`](../../docs/ROADMAP.md)
-section, goal 1,000 Google clicks / 28 d and DR4 ≥ 20 by 2027-05-07.
+Content and acquisition run (`GLOBAL-043`, resumed by the founder
+2026-12-04): the **content & acquisition lane** — its own
+[`ROADMAP.md`](../../docs/ROADMAP.md) section, goal 1,000 Google clicks /
+28 d and DR4 ≥ 20 by 2027-05-07 — plus the step-3 content pass every run.
+The EK track stays paused.
 
 ## Operating rules (non-negotiable)
 
@@ -136,9 +137,9 @@ table + the header lines, no changelog):
   users (D1 `user`, real strangers vs founder/test), DBs with a first
   answer, **first-10-queries success rate** (target ≥ 95 %), session
   retention (≥ 2 queries). Reported, never a lever.
-- **SEO lane:** rows #6–#7 — `bun scripts/gsc-pull.ts` (when
-  `GSC_SERVICE_ACCOUNT_JSON` is set) and `bun scripts/ahrefs-dr.ts` (DR4),
-  against the lane goal. Other distribution stays paused.
+- **Content & acquisition lane:** rows #6–#7 — `bun scripts/gsc-pull.ts`
+  (when `GSC_SERVICE_ACCOUNT_JSON` is set) and `bun scripts/ahrefs-dr.ts`
+  (DR4), against the lane goal; row #21's channels with their yield.
 - **Ops:** p50/p95 ask latency, error rate, $ spend (expect ~0), and the
   shared account's D1 rows-read and Workers KV ops headroom (`bun scripts/cf-quota.ts`).
 - **E2E (manual suites, not in CI):** `e2e-sdk`, `e2e-mcp`, `e2e-examples`,
@@ -183,7 +184,8 @@ human-blocked box is skipped to the next. The PR that finishes a box
 deletes it.
 
 **When no sequence box is open and unblocked, take the first open,
-unblocked box of the ROADMAP's SEO section** (founder steer 2026-11-07).
+unblocked box of the ROADMAP's content & acquisition section** (founder
+steers 2026-11-07, 2026-12-04).
 **If that is done or human-blocked too, don't manufacture a lever:** record the finding
 and end the run with only the step-1 scorecard update — a null run is a
 valid outcome; busywork is not.
@@ -202,7 +204,27 @@ the run number and row deltas off it (runs 250–251 skipped it: their run
 records were never written and their row deltas filed under run 249).
 One lever per run.
 
-### 3 — Ship
+### 3 — Content pass (every worker run, null runs included)
+
+dev.to, through `scripts/syndicate-devto.ts` (`SK-BLOG-003`,
+`DEV_TO_API_KEY`):
+
+1. **Syndicate:** `--list`, then `--post <oldest slug> --tags …` (1–4 tags
+   from the post's topic). The 20 h drip guard makes every run but the
+   day's first a clean no-op.
+2. **One comment:** `--comments` lists comments on our posts with no reply
+   from us, oldest first. Take the first that engages the post's point
+   and is positive or a fair extension of it; skip spam, self-promotion
+   and generic praise. dev.to's API can't like or reply (reactions are
+   admin-only), so this run's report carries it as one **To do** line:
+   the comment's link, "like + reply:", and the reply. The reply is what
+   an expert would type in the box: 1–3 sentences, answers or extends the
+   commenter's specific point with one concrete fact from our work (a
+   number, a query, a trade-off); no greeting, no thanks, no praise, no
+   restating their comment, no em dashes. A comment repeats daily until
+   the founder replies — then `--comments` drops it.
+
+### 4 — Ship
 
 One PR per run, small diff. `CLAUDE.md` §8 gates green before pushing. The
 PR body must name: the number moved, before → after values, the GLOBAL-025

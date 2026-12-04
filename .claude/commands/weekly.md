@@ -75,8 +75,8 @@ watching. Human-only needs go to `blocked-by-human.md`; notify only per
    **an agent-movable input, never a headline number while that number is
    dark** (levers exhausted or externally blocked) — a focus no daily run
    can pull scatters the week into meta work and measurement churn.
-   Acquisition numbers are never the focus while the lane is paused
-   (`GLOBAL-043`), except the love-gate count above.
+   An acquisition number (the content & acquisition lane, `GLOBAL-043`)
+   may be the focus when it is agent-movable.
 2. **Overwrite `docs/weekly-review.md`** (current-state, ≤ 4 KB, no
    accretion): one short paragraph per check, worst finding first, each
    naming its evidence (PR #s, scorecard rows, URLs).

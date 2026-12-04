@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-// Autonomous dev.to syndication for /blog posts (SK-BLOG-003).
+// Autonomous dev.to syndication for /blog posts, plus comment engagement
+// (SK-BLOG-003).
 //
 // The /daily loop publishes every distribution-queue draft to nlqdb.com/blog
 // (SK-BLOG-001). This script drains the community-venue leg for dev.to: it
@@ -11,13 +12,17 @@
 // Usage:
 //   bun scripts/syndicate-devto.ts --list
 //   bun scripts/syndicate-devto.ts --post <slug> --tags a,b,c [--force]
+//   bun scripts/syndicate-devto.ts --comments
 //
 // Contract (Forem API v1 — developers.forem.com/api/v1):
 //   POST https://dev.to/api/articles  body { article: { title, body_markdown,
 //     published, canonical_url, tags, description } }, header `api-key`,
 //     Accept: application/vnd.forem.api-v1+json. Tags: 1–4, alphanumeric.
 //   Article-creation is rate-limited (published_article_creation, 30s window);
-//   a 429 advertises `retry-after` (default 30s) — we retry once.
+//   a 429 advertises `retry-after` (default 30s) — every call retries on it.
+//   GET /api/comments?a_id=<article id> returns threaded comments. Creating a
+//   comment has no endpoint and reactions are admin-only (`require_admin`; a
+//   user key gets 401), so the like and the reply go to the founder as one step.
 //
 // Idempotent: refuses to post a slug whose canonical_url already exists on the
 // account (trailing slash normalised). Drip guard: refuses if the account's
@@ -46,6 +51,20 @@ interface DevToArticle {
   published_at: string | null;
   url: string;
   title: string;
+}
+
+interface DevToComment {
+  id_code: string;
+  created_at: string;
+  body_html: string;
+  user: { username: string };
+  children: DevToComment[];
+}
+
+interface MyArticle {
+  id: number;
+  title: string;
+  comments_count: number;
 }
 
 interface HttpResponse {
@@ -104,12 +123,28 @@ async function curlRequest(
   }
 }
 
+// dev.to rate-limits by endpoint and advertises `retry-after` on 429; retry up to 3 times.
+async function request(
+  method: string,
+  url: string,
+  headers: Record<string, string>,
+  body?: string,
+): Promise<HttpResponse> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await curlRequest(method, url, headers, body);
+    if (res.status !== 429 || attempt === 3) return res;
+    const wait = res.retryAfter ?? 30;
+    console.warn(`dev.to 429 — retrying after ${wait}s`);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+  }
+}
+
 async function fetchMyArticles(key: string): Promise<DevToArticle[]> {
   const all: DevToArticle[] = [];
   const perPage = 1000;
   for (let page = 1; ; page++) {
     const url = `${API}/articles/me/all?per_page=${perPage}&page=${page}`;
-    const res = await curlRequest("GET", url, authHeaders(key));
+    const res = await request("GET", url, authHeaders(key));
     if (res.status !== 200) die(`GET /articles/me/all failed: ${res.status} ${res.text}`);
     const batch = JSON.parse(res.text) as DevToArticle[];
     all.push(...batch);
@@ -196,13 +231,7 @@ export function buildBody(post: BlogPost, canonical: string): string {
 async function createArticle(key: string, article: Record<string, unknown>): Promise<DevToArticle> {
   const headers = { ...authHeaders(key), "Content-Type": "application/json" };
   const payload = JSON.stringify({ article });
-  let res = await curlRequest("POST", `${API}/articles`, headers, payload);
-  if (res.status === 429) {
-    const wait = res.retryAfter ?? 30;
-    console.warn(`dev.to 429 — retrying once after ${wait}s`);
-    await new Promise((r) => setTimeout(r, wait * 1000));
-    res = await curlRequest("POST", `${API}/articles`, headers, payload);
-  }
+  const res = await request("POST", `${API}/articles`, headers, payload);
   if (res.status !== 200 && res.status !== 201) {
     die(`POST /articles failed: ${res.status} ${res.text}`);
   }
@@ -241,9 +270,57 @@ async function runPost(key: string, slug: string, tagsRaw: string, force: boolea
   console.info(`posted: ${created.url}`);
 }
 
+async function getJson<T>(key: string, path: string): Promise<T> {
+  const res = await request("GET", `${API}${path}`, authHeaders(key));
+  if (res.status !== 200) die(`GET ${path} failed: ${res.status} ${res.text}`);
+  return JSON.parse(res.text) as T;
+}
+
+const plainText = (html: string): string =>
+  html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Comments by others with no reply from `me` anywhere beneath them, oldest first. */
+export function unreplied(comments: DevToComment[], me: string): DevToComment[] {
+  const repliedBy = (c: DevToComment): boolean =>
+    c.children.some((k) => k.user.username === me || repliedBy(k));
+  const out: DevToComment[] = [];
+  const walk = (cs: DevToComment[]): void => {
+    for (const c of cs) {
+      if (c.user.username !== me && !repliedBy(c)) out.push(c);
+      walk(c.children);
+    }
+  };
+  walk(comments);
+  return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+async function runComments(key: string): Promise<void> {
+  const me = (await getJson<{ username: string }>(key, "/users/me")).username;
+  const articles = await getJson<MyArticle[]>(key, "/articles/me/published?per_page=1000");
+  const rows: { c: DevToComment; title: string }[] = [];
+  for (const a of articles.filter((x) => x.comments_count > 0)) {
+    const thread = await getJson<DevToComment[]>(key, `/comments?a_id=${a.id}`);
+    for (const c of unreplied(thread, me)) rows.push({ c, title: a.title });
+  }
+  rows.sort((x, y) => x.c.created_at.localeCompare(y.c.created_at));
+  console.info(`${rows.length} comment(s) with no reply from ${me} (oldest first):`);
+  for (const { c, title } of rows) {
+    console.info(
+      `\n${c.id_code} · ${c.created_at.slice(0, 10)} · ${c.user.username} on "${title}"\n` +
+        `https://dev.to/${c.user.username}/comment/${c.id_code}\n${plainText(c.body_html).slice(0, 600)}`,
+    );
+  }
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  let mode: "list" | "post" | null = null;
+  let mode: "list" | "post" | "comments" | null = null;
   let slug = "";
   let tagsRaw = "";
   let force = false;
@@ -255,12 +332,14 @@ async function main(): Promise<void> {
       slug = args[++i] ?? "";
     } else if (a === "--tags") tagsRaw = args[++i] ?? "";
     else if (a === "--force") force = true;
+    else if (a === "--comments") mode = "comments";
   }
 
   const key = requireKey();
   if (mode === "list") await runList(key);
   else if (mode === "post") await runPost(key, slug, tagsRaw, force);
-  else die("usage: --list | --post <slug> --tags a,b,c [--force]");
+  else if (mode === "comments") await runComments(key);
+  else die("usage: --list | --post <slug> --tags a,b,c [--force] | --comments");
 }
 
 if (import.meta.main) await main();

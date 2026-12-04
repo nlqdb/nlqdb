@@ -53,15 +53,17 @@ evidence the bet works. Deletion goes in `GLOBAL-043`'s list order (largest
 surface first), and the playbook follows `GLOBAL-043` item 8's order, so each
 kind reuses the loop the previous one proved.
 
-## SEO — the organic-search lane
+## Content & acquisition
 
-Founder steer 2026-11-07 (`GLOBAL-043` amendment): runs whenever no box
-above is open and unblocked. Goal by 2027-05-07: **1,000 Google clicks /
+Founder steers 2026-11-07 (SEO) and 2026-12-04 (all content and acquisition,
+`GLOBAL-043` amendments): runs whenever no box above is open and unblocked;
+`/daily` step 3's dev.to pass runs every run regardless. Goal by 2027-05-07: **1,000 Google clicks /
 28 d** (GSC `sc-domain:nlqdb.com`; 22 on 11-07) and **DR4 ≥ 20** for
 `nlqdb.com` (0). Number per box: its direct input, then GSC clicks /
 impressions / position re-read ≥ 14 d later (`bun scripts/gsc-pull.ts`,
 `bun scripts/ahrefs-dr.ts`).
 
+- [ ] Content: one `/blog` post on a measured DBA result — the spike's applied index (p95 est. 65.2 → 1.7 ms, judged keep by the loop) — so the blog's newest posts match the attach-first product; step 3 syndicates it. Number: `/blog` posts on the DBA product (0), then its GSC impressions ≥ 14 d later
 - [ ] Brand: from 2026-12-09, re-read `docs.nlqdb.com/cli/` (title `nlq — CLI reference`; Crawled – not indexed, last crawl 09-30) and `nlq`'s position (75.9 → 77.0 after run 287's JSON-LD, 62–64 on 11-17→11-23; `nlqdb` 0 impr). Run 311 gave that page install commands 0 → 2. Indexed and `nlq` top 3 deletes the box, else the next brand input
 - [ ] Referring domains: every free listing and README backlink an agent can file (MCP registries, awesome-lists, GitHub topics) — number: referring domains, DR4. Run 299 audit: of the live listings, GitHub, RubyGems and Glama link `nlqdb.com` `nofollow` (no DR); docs.rs is the one followed link; Smithery's page 404s though its registry entry is live. The rest are account-walled, other-repo PRs or 🔒 public-copy-gated (`blocked-by-human.md`). Run 301: pkg.go.dev (the `cli` module, unlisted) renders README links `nofollow` too — no agent-fileable followed listing is left ⛔ see blocked-by-human.md (mcp.directory, Anthropic connector)
 - [ ] `/` and docs copy to attach-first ⛔ see blocked-by-human.md (🔒 public-copy switch)
