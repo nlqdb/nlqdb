@@ -27,7 +27,7 @@ again, as [`END_GOAL.md`](../../../END_GOAL.md) row 9 states.
   Resources-style menu so the top row routes to the product. Solve / vs /
   blog are search-intent on-ramps (their own FEATURE.md GLOBAL-025 notes:
   "the on-ramp the homepage can't be"); a stranger who is already on the
-  homepage does not need them in the top row, and acquisition is paused.
+  homepage does not need them in the top row.
 - **Consequence in code:** `apps/web/src/pages/index.astro` mounts
   `<CreateForm client:load headingLevel="h2">` in the hero (its own title
   visually hidden — the `<h1>` is the promise) and the eight sections above

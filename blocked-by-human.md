@@ -65,7 +65,8 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   item 10 makes pass "a measured delta the founder would pay for"; only the
   founder can say that. Default until called: nothing is deleted.
 - **Ask:** recommended (a) — two weeks, delta held · deletion series starts ·
-  one index, one DB · fail keeps everything. Options: (a) **pass** — 33×
+  one index, one DB · fail keeps everything. A pass also unblocks the
+  ROADMAP's spike `/blog` post. Options: (a) **pass** — 33×
   p95 est. over 4,627 calls; (b) **fail** — evidence kept, nothing deleted.
   Reply in chat; the agent records it in [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
 
@@ -136,7 +137,8 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   and the registry copy in `docs/research/acquisition-channels-mechanisms.md`
   (the directory entries below are gated on it). `GLOBAL-043` sets no
   messaging date. Default until locked: copy stays — it is still true of what
-  is live, and acquisition is paused except the SEO lane.
+  is live; with content and acquisition resumed (`GLOBAL-043`, 2026-12-04),
+  new readers now land on it.
 - **Ask:** pick one — (a) switch all copy now, the hosted product framed as
   "live today"; (b) switch when the spike passes; (c) switch with the
   deletion PR that removes `insert()`. The agent records it in `GLOBAL-043`.

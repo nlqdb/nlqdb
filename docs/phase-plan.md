@@ -127,9 +127,10 @@ capacity-driven).
 
 ## 8. Always-on (cross-phase)
 
-- Build-in-public cadence, blog drip and channel work: **paused**
-  (`GLOBAL-043`); existing pages stay live. The exceptions — the founder's
-  ~10 hand-recruited builders and Show HN on the love gate — are
+- Build-in-public cadence, blog drip and channel work: **running**
+  (`GLOBAL-043`, resumed 2026-12-04) — the content & acquisition lane of
+  [`ROADMAP.md`](./ROADMAP.md) plus `/daily` step 3's content pass. The
+  founder's ~10 hand-recruited builders and Show HN on the love gate stay
   `GLOBAL-043`'s. Recruitment +
   interview cadence in [`docs/founder-playbook.md`](./founder-playbook.md).
 - Security hygiene: Trivy + CodeQL on every PR; secret rotation

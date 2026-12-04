@@ -12,9 +12,9 @@ when-to-load:
 # Feature: Blog
 
 **One-liner:** `/blog/<slug>` engineering posts — the canonical copies of `docs/research/distribution-queue.md` drafts, published autonomously by the daily loop; community-venue posts point back here.
-**Status:** Kept as the SEO lane's surface (GLOBAL-043, amended 2026-11-07) — search-yield work only; no product-copy expansion until the 🔒 public-copy switch
+**Status:** Kept as the content & acquisition lane's surface (GLOBAL-043, amended 2026-11-07 and 2026-12-04); no product-copy expansion until the 🔒 public-copy switch
 **Owners (code):** `apps/web/src/data/blog.ts`, `apps/web/src/pages/blog/**`, `apps/web/src/lib/inline-md.ts`, `apps/web/src/pages/llms.txt.ts`, `apps/web/src/pages/sitemap.xml.ts`
-**Cross-refs:** [`.claude/commands/daily.md`](../../../.claude/commands/daily.md) step 3 (the publishing loop) · [`docs/research/distribution-queue.md`](../../research/distribution-queue.md) (draft source) · [`comparison-pages/FEATURE.md`](../comparison-pages/FEATURE.md) + [`solve-pages/FEATURE.md`](../solve-pages/FEATURE.md) (sibling AEO surfaces) · [`web-app/FEATURE.md`](../web-app/FEATURE.md)
+**Cross-refs:** [`.claude/commands/daily.md`](../../../.claude/commands/daily.md) step 3 (the content pass) · [`docs/research/distribution-queue.md`](../../research/distribution-queue.md) (draft source) · [`comparison-pages/FEATURE.md`](../comparison-pages/FEATURE.md) + [`solve-pages/FEATURE.md`](../solve-pages/FEATURE.md) (sibling AEO surfaces) · [`web-app/FEATURE.md`](../web-app/FEATURE.md)
 
 ## Touchpoints — read this feature before editing
 
@@ -53,7 +53,7 @@ when-to-load:
 - **Decision:** The daily loop mirrors the oldest un-syndicated `/blog` post to dev.to via `scripts/syndicate-devto.ts` using the founder-provided `DEV_TO_API_KEY`, with `canonical_url` → `nlqdb.com/blog/<slug>/`, one post/day (founder-resolved 2026-07-16). Reddit / HN / lobste.rs stay human-posted.
 - **Core value:** Free, Simple
 - **Why:** `/blog` publishing was already autonomous (`SK-BLOG-001`) but venue variants sat unposted for weeks because posting was implicitly a human job — exactly one dev.to post in the queue's lifetime. dev.to's `rel=canonical` cross-post is the officially supported pattern: the mirror widens reach while `/blog` keeps the indexation and citations, at zero human action. Reddit/HN/lobste.rs forbid unattended submission, so automating them would earn bans, not reach.
-- **Consequence in code:** daily step 3 runs `--list` then `--post <slug> --tags …` every non-null run; the script enforces canonical-dedup idempotency and a 20 h drip guard (one post/day), reads the key fail-loud (`GLOBAL-012`), and sends `tags` as a 1–4 alphanumeric array (a comma string is silently dropped). On success the queue line drops its dev.to venue (whole line deleted when none remain). A reviewer rejects any change that reintroduces a human gate on dev.to posting.
+- **Consequence in code:** daily step 3 runs `--list` then `--post <slug> --tags …` every worker run (resumed 2026-12-04, `GLOBAL-043`), and `--comments` to pick one unreplied comment whose like + reply draft goes to the founder (the API can't create comments, and reactions are admin-only); the script enforces canonical-dedup idempotency and a 20 h drip guard (one post/day), reads the key fail-loud (`GLOBAL-012`), and sends `tags` as a 1–4 alphanumeric array (a comma string is silently dropped). On success the queue line drops its dev.to venue (whole line deleted when none remain). A reviewer rejects any change that reintroduces a human gate on dev.to posting.
 - **Alternatives rejected:**
   - dev.to's "publish from RSS" auto-import — no per-post tag control, fires on its own clock outside the one-lever daily cadence, and re-imports edits unpredictably.
   - Automate Reddit/HN/lobste.rs too — violates their platform norms (no unattended submission); they stay human-gated pointers.
