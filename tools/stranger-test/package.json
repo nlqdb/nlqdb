@@ -10,8 +10,8 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",
-    "@playwright/test": "~1.65.1",
-    "@types/node": "^26.6.7",
+    "@playwright/test": "~1.65.2",
+    "@types/node": "^26.6.11",
     "typescript": "^6.0.3"
   }
 }
