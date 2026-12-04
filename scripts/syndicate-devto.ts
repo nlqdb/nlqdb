@@ -32,7 +32,7 @@
 // egress proxy that bun's fetch can't traverse, but curl already trusts.
 
 import { randomUUID } from "node:crypto";
-import { unlink } from "node:fs/promises";
+import { unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BlogBlock, BlogPost } from "../apps/web/src/data/blog.ts";
@@ -61,7 +61,8 @@ interface DevToComment {
   id_code: string;
   created_at: string;
   body_html: string;
-  user: { username: string };
+  // Forem renders a deleted or author-hidden comment with `user: {}`.
+  user: { username?: string };
   children: DevToComment[];
 }
 
@@ -98,11 +99,15 @@ async function curlRequest(
 ): Promise<HttpResponse> {
   const hdrFile = join(tmpdir(), `devto-h-${randomUUID()}`);
   const bodyFile = join(tmpdir(), `devto-b-${randomUUID()}`);
+  // Request headers go through a 0600 file, not argv, so the api-key never shows in the process list.
+  const reqHdrFile = join(tmpdir(), `devto-r-${randomUUID()}`);
   const args = ["-sS", "-X", method, "-D", hdrFile, "-o", bodyFile, "-w", "%{http_code}"];
-  for (const [k, v] of Object.entries(headers)) args.push("-H", `${k}: ${v}`);
+  args.push("-H", `@${reqHdrFile}`);
   if (body !== undefined) args.push("--data-binary", "@-");
   args.push(url);
   try {
+    const lines = Object.entries(headers).map(([k, v]) => `${k}: ${v}\n`);
+    await writeFile(reqHdrFile, lines.join(""), { mode: 0o600, flag: "wx" });
     const proc = Bun.spawn(["curl", ...args], {
       stdin: body !== undefined ? new TextEncoder().encode(body) : undefined,
       stdout: "pipe",
@@ -116,6 +121,7 @@ async function curlRequest(
     const retryRaw = (await Bun.file(hdrFile).text()).match(/^retry-after:\s*(\d+)/im)?.[1];
     return { status, retryAfter: retryRaw ? Number(retryRaw) : null, text };
   } finally {
+    await unlink(reqHdrFile).catch(() => {});
     await unlink(hdrFile).catch(() => {});
     await unlink(bodyFile).catch(() => {});
   }
@@ -285,14 +291,15 @@ const plainText = (html: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
-// A reply from `me` anywhere in the subtree counts, so a thread joined further down isn't re-listed.
+// A reply from `me` anywhere in the subtree counts, so a thread joined further down isn't re-listed;
+// deleted and hidden comments (no username) are never listed.
 export function unreplied(comments: DevToComment[], me: string): DevToComment[] {
   const repliedBy = (c: DevToComment): boolean =>
     c.children.some((k) => k.user.username === me || repliedBy(k));
   const out: DevToComment[] = [];
   const walk = (cs: DevToComment[]): void => {
     for (const c of cs) {
-      if (c.user.username !== me && !repliedBy(c)) out.push(c);
+      if (c.user.username && c.user.username !== me && !repliedBy(c)) out.push(c);
       walk(c.children);
     }
   };

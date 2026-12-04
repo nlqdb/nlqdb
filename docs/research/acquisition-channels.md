@@ -1,7 +1,7 @@
 # Acquisition channels — canonical ledger
 
-Acquisition is **paused per `GLOBAL-043`** (existing
-pages stay live; the [`GLOBAL-038`](../decisions/GLOBAL-038-gtm-pmf-instrumentation.md)
+Acquisition **runs again per `GLOBAL-043`** (resumed 2026-12-04: the
+`ROADMAP.md` content & acquisition lane plus `/daily` step 3; the [`GLOBAL-038`](../decisions/GLOBAL-038-gtm-pmf-instrumentation.md)
 instrument keeps measuring). This file is the one place that answers *"which channels exist, which have we
 actually tried, and what did each yield?"* — the question the scorecard's
 surface counts (row #6) never answered.
