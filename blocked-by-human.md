@@ -65,7 +65,8 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   item 10 makes pass "a measured delta the founder would pay for"; only the
   founder can say that. Default until called: nothing is deleted.
 - **Ask:** recommended (a) — two weeks, delta held · deletion series starts ·
-  one index, one DB · fail keeps everything. Options: (a) **pass** — 33×
+  one index, one DB · fail keeps everything. A pass also unblocks the
+  ROADMAP's spike `/blog` post. Options: (a) **pass** — 33×
   p95 est. over 4,627 calls; (b) **fail** — evidence kept, nothing deleted.
   Reply in chat; the agent records it in [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
 

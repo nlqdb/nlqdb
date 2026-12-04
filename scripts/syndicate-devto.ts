@@ -121,8 +121,7 @@ async function curlRequest(
   }
 }
 
-// dev.to rate-limits by endpoint and advertises `retry-after` on 429; retry up to 3 times,
-// each wait capped at MAX_RETRY_WAIT_S. A 429 means nothing was created, so a POST retries safely.
+// A 429 means dev.to created nothing, so even the article POST retries safely.
 async function request(
   method: string,
   url: string,
@@ -286,7 +285,7 @@ const plainText = (html: string): string =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** Comments by others with no reply from `me` anywhere beneath them, oldest first. */
+// A reply from `me` anywhere in the subtree counts, so a thread joined further down isn't re-listed.
 export function unreplied(comments: DevToComment[], me: string): DevToComment[] {
   const repliedBy = (c: DevToComment): boolean =>
     c.children.some((k) => k.user.username === me || repliedBy(k));
@@ -298,7 +297,7 @@ export function unreplied(comments: DevToComment[], me: string): DevToComment[] 
     }
   };
   walk(comments);
-  return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
+  return out;
 }
 
 async function runComments(key: string): Promise<void> {

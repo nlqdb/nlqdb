@@ -1,7 +1,8 @@
 # GLOBAL-043 — Attach-first: the autonomous DBA acts on the database a team already has
 
 **Status:** active · **Set by the founder:** 2026-10-22 · **Amended:**
-2026-11-07 (the organic-search lane, below) · **Supersedes:**
+2026-11-07 (the organic-search lane), 2026-12-04 (content and acquisition
+resumed, below) · **Supersedes:**
 [`GLOBAL-041`](./GLOBAL-041-autonomous-dba.md) items 1–2 (host the DB, infer
 the schema from inserts), its Phase A/B/C plan and KPIs 1–2;
 [`GLOBAL-004`](./GLOBAL-004-logical-schema-evolves.md) in part (inference
@@ -166,7 +167,7 @@ iterate → retro → cleanup loop stand.
   - **Content and acquisition run again** (founder, 2026-12-04; they had been
     paused since `GLOBAL-041`): the **content & acquisition lane** works
     from its own [`ROADMAP.md`](../ROADMAP.md) section whenever no sequence
-    box is open and unblocked, and every run does the `/daily` step-3
+    box is open and unblocked, and every worker run does the `/daily` step-3
     content pass (dev.to syndication, `SK-BLOG-003`, and one comment
     engaged). Its standing goal is the SEO one (founder, 2026-11-07):
     **1,000 Google clicks / 28 d** across `nlqdb.com` + `docs.nlqdb.com`
