@@ -221,7 +221,7 @@ dev.to, through `scripts/syndicate-devto.ts` (`SK-BLOG-003`,
    an expert would type in the box: 1–3 sentences, answers or extends the
    commenter's specific point with one concrete fact from our work (a
    number, a query, a trade-off); no greeting, no thanks, no praise, no
-   restating their comment, no em dashes. A comment repeats daily until
+   restating their comment, no em dashes. A comment repeats each run until
    the founder replies — then `--comments` drops it.
 
 ### 4 — Ship

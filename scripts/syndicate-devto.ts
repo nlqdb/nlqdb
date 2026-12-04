@@ -41,12 +41,16 @@ import { BLOG_POSTS } from "../apps/web/src/data/blog.ts";
 const API = "https://dev.to/api";
 const ACCEPT_V1 = "application/vnd.forem.api-v1+json";
 const DRIP_HOURS = 20;
+// A 429 waits at most this long per retry, so a large `retry-after` can't stall a run.
+const MAX_RETRY_WAIT_S = 120;
 // acquisition-channels.md row 2 utm_source key — every externally published
 // nlqdb URL carries its ledger key (SK-GTM-007), so dev.to click-throughs are
 // first-touch attributable instead of relying on a referrer readers often strip.
 const DEVTO_SOURCE = "devto";
 
 interface DevToArticle {
+  id: number;
+  comments_count: number;
   canonical_url: string | null;
   published_at: string | null;
   url: string;
@@ -59,12 +63,6 @@ interface DevToComment {
   body_html: string;
   user: { username: string };
   children: DevToComment[];
-}
-
-interface MyArticle {
-  id: number;
-  title: string;
-  comments_count: number;
 }
 
 interface HttpResponse {
@@ -123,7 +121,8 @@ async function curlRequest(
   }
 }
 
-// dev.to rate-limits by endpoint and advertises `retry-after` on 429; retry up to 3 times.
+// dev.to rate-limits by endpoint and advertises `retry-after` on 429; retry up to 3 times,
+// each wait capped at MAX_RETRY_WAIT_S. A 429 means nothing was created, so a POST retries safely.
 async function request(
   method: string,
   url: string,
@@ -133,7 +132,7 @@ async function request(
   for (let attempt = 0; ; attempt++) {
     const res = await curlRequest(method, url, headers, body);
     if (res.status !== 429 || attempt === 3) return res;
-    const wait = res.retryAfter ?? 30;
+    const wait = Math.min(res.retryAfter ?? 30, MAX_RETRY_WAIT_S);
     console.warn(`dev.to 429 — retrying after ${wait}s`);
     await new Promise((r) => setTimeout(r, wait * 1000));
   }
@@ -281,6 +280,8 @@ const plainText = (html: string): string =>
     .replace(/<[^>]+>/g, " ")
     .replace(/&#39;/g, "'")
     .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&")
     .replace(/\s+/g, " ")
     .trim();
@@ -302,7 +303,7 @@ export function unreplied(comments: DevToComment[], me: string): DevToComment[] 
 
 async function runComments(key: string): Promise<void> {
   const me = (await getJson<{ username: string }>(key, "/users/me")).username;
-  const articles = await getJson<MyArticle[]>(key, "/articles/me/published?per_page=1000");
+  const articles = await fetchMyArticles(key);
   const rows: { c: DevToComment; title: string }[] = [];
   for (const a of articles.filter((x) => x.comments_count > 0)) {
     const thread = await getJson<DevToComment[]>(key, `/comments?a_id=${a.id}`);
