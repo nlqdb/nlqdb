@@ -92,7 +92,7 @@ export const AGENT_MEMORY_MATRIX: MatrixRow[] = [
     zep: "no",
     letta: "no",
     nlqdb: "shipped",
-    note: "Mem0/Zep can filter, sort or point-in-time-recall by time; neither aggregates across a window.",
+    note: "Mem0 can filter by time; Zep can also sort by it or recall a point in time. Neither aggregates across a window.",
   },
   {
     capability: "Full GROUP BY / JOIN / HAVING over memory",
