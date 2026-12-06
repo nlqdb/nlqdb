@@ -1,7 +1,7 @@
 # Weekly review — 2026-12-06
 
 Current-state audit of `/daily` (≤ 4 KB, overwritten weekly). Window
-11-29 → 12-06: runs 317–328 (#1321, #1323–#1330, #1332, #1334 open),
+11-29 → 12-06: runs 317–328 (#1321, #1323–#1330, #1332, #1334),
 #1331 (content & acquisition resumed) and draft bot PR #1333. Focus set:
 **`nlq` brand position 75.6 → top 3, `docs.nlqdb.com/cli/` indexed.**
 
@@ -45,8 +45,8 @@ this PR's edit.
 
 ## Dark metrics (check 4)
 
-Row 16 (spike pass/fail): mailbox #3, 23 d. Row 15 (E2E freshness): mcp,
-sdk and examples last passed 11-27, so ~0 by now; agent-dispatchable.
+Row 16 (spike pass/fail): mailbox #3, 23 d. Row 15 (E2E freshness): 0.21
+(mcp 12-04; sdk and examples last passed 11-27); agent-dispatchable.
 Rows 12–13 (API errors, p50/p95) carried since 07-27; `cf-quota.ts`'s
 GraphQL token could read them (agent-fixable, no box asks). Rows 8–9
 (BIRD/Spider) dark by rule 8. Draft #1333 (18 dependency bumps) waits on
