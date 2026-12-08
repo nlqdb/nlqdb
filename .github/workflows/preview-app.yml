@@ -60,10 +60,13 @@ permissions:
   contents: read
   pull-requests: write
 
+# Dependency-bot runs get no repository secrets and a read-only token, so
+# both jobs could only fail; skipped, they leave the bump's checks green.
+# Exact-match actor comparisons, as in `security.yml`.
 jobs:
   deploy:
     name: Build + Neon branch + versions upload
-    if: github.event.action != 'closed'
+    if: ${{ github.event.action != 'closed' && github.actor != 'dependabot[bot]' && github.actor != 'renovate[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
@@ -358,7 +361,7 @@ jobs:
 
   cleanup:
     name: Delete Neon branch
-    if: github.event.action == 'closed'
+    if: ${{ github.event.action == 'closed' && github.actor != 'dependabot[bot]' && github.actor != 'renovate[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     env:
