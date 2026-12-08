@@ -11,12 +11,14 @@
 // lever (AEO 2026): every nlqdb ✓ is shippable today, and competitor
 // cells are sourced from the web-verified landscape (`docs/competitors.md §4`).
 //
-// 2026-09-30 re-verify (public docs/repos/changelogs only):
+// 2026-12-04 re-verify (public docs/repos/changelogs only):
 // - Mem0: add/search + hybrid retrieval, filters eq/ne/in/gt/lt/contains +
-//   AND/OR/NOT (filter-and-retrieve, no ORDER BY / aggregation — issue #3114
-//   still open); Apache-2.0 self-host server.
+//   AND/OR/NOT (filter-and-retrieve, no ORDER BY / aggregation — sort issue
+//   #3114 closed not planned 2026-03); Apache-2.0 self-host server.
 // - Zep: Graphiti hybrid search (vector+BM25+graph) + neighbor/subgraph
-//   traversal; `order_by: "degree"` ranks by connectivity, not a user value.
+//   traversal; `order_by: "degree"` ranks by connectivity, and graph lists
+//   sort by created_at / valid_at (2026-07) — time order, not a user value,
+//   and no aggregate.
 //   Custom entity/edge types are developer-defined up front, not agent-
 //   designed tables. Graphiti Apache-2.0 self-hosts; Zep platform hosted.
 // - Letta: V1 API server retired (archive branch); Letta Code's MemFS stores
@@ -46,7 +48,7 @@ export type MatrixRow = {
 // When the competitor cells were last reconciled against their docs/repos.
 // A daily-loop alert if > 60 days old (mirrors the engine-row staleness
 // rule). Sourced from WS-01 (`docs/competitors.md §4`).
-export const MATRIX_VERIFIED_ON = "2026-09-30";
+export const MATRIX_VERIFIED_ON = "2026-12-04";
 
 // Rows ordered: shared baseline first (everyone can), then the analytical
 // wedge where only nlqdb wins, then the trust/ownership rows. The shape of
@@ -90,7 +92,7 @@ export const AGENT_MEMORY_MATRIX: MatrixRow[] = [
     zep: "no",
     letta: "no",
     nlqdb: "shipped",
-    note: "Mem0/Zep can filter or point-in-time-recall by time; neither aggregates across a window.",
+    note: "Mem0 can filter by time; Zep can also sort by it or recall a point in time. Neither aggregates across a window.",
   },
   {
     capability: "Full GROUP BY / JOIN / HAVING over memory",
