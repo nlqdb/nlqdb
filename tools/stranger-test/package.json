@@ -9,7 +9,7 @@
     "walk": "bun src/runner.ts"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@playwright/test": "~1.65.2",
     "@types/node": "^26.6.11",
     "typescript": "^6.0.3"

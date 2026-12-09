@@ -15,8 +15,10 @@
 //   • The bridge-callback path rejects malformed input before
 //     touching the upstream API.
 //   • `/health` stays unauthenticated (route-monitor parity).
+//   • An OAuth-authenticated `initialize` + `tools/list` through `McpAgent`.
 
-import { SELF } from "cloudflare:test";
+import { env, SELF } from "cloudflare:test";
+import { getOAuthApi } from "@cloudflare/workers-oauth-provider";
 import { describe, expect, it } from "vitest";
 
 describe("apps/mcp auth boundary (slice 3b)", () => {
@@ -289,5 +291,125 @@ describe("apps/mcp /mcp browser-origin support (SK-MCP-016)", () => {
       body: JSON.stringify({ jsonrpc: "2.0", method: "ping", id: 1 }),
     });
     expect(res.status).toBe(401);
+  });
+});
+
+// The authenticated `/mcp` path end to end: an OAuth grant minted in-runtime,
+// redeemed at `/token`, then `initialize` + `tools/list` served by the
+// `McpAgent` Durable Object — the only test that runs `agents/mcp` itself.
+describe("apps/mcp authenticated session (McpAgent)", () => {
+  const MCP = "https://mcp.nlqdb.test";
+  const REDIRECT = "https://client.test/cb";
+
+  async function mintAccessToken(): Promise<string> {
+    const helpers = getOAuthApi(
+      {
+        apiRoute: "/mcp",
+        apiHandler: { fetch: () => new Response(null) } as never,
+        defaultHandler: { fetch: () => new Response(null) } as never,
+        authorizeEndpoint: "/authorize",
+        tokenEndpoint: "/token",
+        clientRegistrationEndpoint: "/register",
+      },
+      env as never,
+    );
+    const client = await helpers.createClient({
+      redirectUris: [REDIRECT],
+      tokenEndpointAuthMethod: "none",
+    });
+    const verifier = "v".repeat(64);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+    const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    const { redirectTo } = await helpers.completeAuthorization({
+      request: {
+        responseType: "code",
+        clientId: client.clientId,
+        redirectUri: REDIRECT,
+        scope: ["mcp"],
+        state: "s",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+      },
+      userId: "u_test",
+      metadata: {},
+      scope: ["mcp"],
+      props: {
+        bearer: "sk_mcp_test_dev_abcdef0123456789",
+        bearerHash: "hash",
+        userId: "u_test",
+        mcpHost: "test",
+        deviceId: "d_test",
+      },
+    });
+    const res = await SELF.fetch(`${MCP}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: new URL(redirectTo).searchParams.get("code") ?? "",
+        redirect_uri: REDIRECT,
+        client_id: client.clientId,
+        code_verifier: verifier,
+      }),
+    });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { access_token: string }).access_token;
+  }
+
+  // Streamable HTTP answers as JSON or as an SSE frame; take the last `data:`.
+  async function rpcResult<T>(res: Response): Promise<T> {
+    const text = (await res.text()).trim();
+    const json = text.startsWith("{")
+      ? text
+      : (text
+          .split("\n")
+          .filter((l) => l.startsWith("data:"))
+          .at(-1)
+          ?.slice(5) ?? "null");
+    return (JSON.parse(json) as { result: T }).result;
+  }
+
+  it("serves initialize (revision 2025-11-25, SK-MCP-015) and the full tool catalog", async () => {
+    const headers = {
+      authorization: `Bearer ${await mintAccessToken()}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+    const init = await SELF.fetch(`${MCP}/mcp`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "bearer-gate-test", version: "0.0.0" },
+        },
+      }),
+    });
+    expect(init.status).toBe(200);
+    const session = { ...headers, "mcp-session-id": init.headers.get("mcp-session-id") ?? "" };
+    expect((await rpcResult<{ protocolVersion: string }>(init)).protocolVersion).toBe("2025-11-25");
+
+    await SELF.fetch(`${MCP}/mcp`, {
+      method: "POST",
+      headers: session,
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    });
+    const list = await SELF.fetch(`${MCP}/mcp`, {
+      method: "POST",
+      headers: session,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    expect(list.status).toBe(200);
+    const { tools } = await rpcResult<{ tools: { name: string }[] }>(list);
+    expect(tools.map((t) => t.name)).toEqual(
+      expect.arrayContaining(["nlqdb_query", "nlqdb_list_proposals", "nlqdb_apply_proposal"]),
+    );
   });
 });

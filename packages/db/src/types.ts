@@ -360,7 +360,7 @@ export type Dimension = z.infer<typeof DimensionSchema>;
 // validation rather than mid-transaction.
 export const SampleRowSchema = z.object({
   table: IdentifierSchema,
-  values: z.record(z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])),
 });
 export type SampleRow = z.infer<typeof SampleRowSchema>;
 
