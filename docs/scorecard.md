@@ -16,7 +16,7 @@ run. Current state only — no changelog. History: `git log` +
 **Top `blocked-by-human` bullet:** **Stop other projects draining the shared D1 read cap** (20 d, since 11-18). Queue **depth 14**. Open PRs at step 0: 0 non-draft (1 draft, #1333, 4 d — adopted this run).
 **Dark (rule 8, reported not pulled):** engine **#8 BIRD 0.5382** (134 d) / **#9 Spider 0.2222** (141 d, async multi-window resume); rows **#4/#5** stranger-dependent (N=0 until launch); row **#15** opencheck lane (remedy costs money ⇒ rule 4).
 **Anti-rut (rule 7):** suspended while the `daily.md` step-2 sequence runs.
-**Rule 6:** at `2baa6fc` (#1340) CI, Dogfood write, Release npm, Security and docs→memory re-sync passed 12-08 14:41 UTC, Acquisition health 17:58 UTC; Deploy API, Deploy — Canary and Deploy web last passed at `ad2750e` 12-05 14:42 UTC (#1334–#1340 touch no deployed app); Dependabot's security-update job failed 14:41 UTC (`bun.lock`, see This run). No test, typecheck or lint red — no fix-first lever.
+**Rule 6:** at `2baa6fc` (#1340) CI, Dogfood write, Release npm, Security and docs→memory re-sync passed 12-08 14:41 UTC, Acquisition health 17:58 UTC; Deploy API, Deploy — Canary and Deploy web last passed at `ad2750e` 12-05 14:42 UTC (#1334–#1340 touch no deployed app); Dependabot's security-update job failed 14:41 UTC (`bun.lock`, see This run). No test, typecheck or lint red — no rule-6 lever.
 
 | # | Metric | Value | Target / note |
 |---|--------|-------|------|
