@@ -10,7 +10,7 @@ are defined in `GLOBAL-043` item 9.
 
 ## 0 — Fix first
 
-- [ ] Move `apps/mcp`, `packages/mcp`, `tools/stranger-test` and `tests/e2e/mcp` to `@modelcontextprotocol/sdk` ≥ 1.32.0 and `zod` ≥ 4.6.6 (with `agents` ≥ 0.33, per the `dependabot.yml` ignores that hold all three), then drop those ignores. Number: Dependabot advisories on them, 11 → 0 (run 334: the security-update job lists them, then fails because `npm_and_yarn` cannot update `bun.lock`). Walk: the `e2e-mcp` suite and `scripts/flow-005-walk.sh` against the preview
+- [ ] Move `@modelcontextprotocol/sdk` to ≥ 1.32.0 (`apps/mcp`, `packages/mcp`, `tools/stranger-test`, `tests/e2e/mcp`, the root override) and `zod` to ≥ 4.6.6 (those plus `apps/api`, `packages/db`, `packages/errors`), with `agents` ≥ 0.33, then drop the three `dependabot.yml` ignores that hold them. Number: advisories matching the installed versions, 7 → 0 (6 on the SDK's 1.29.0, 1 on `zod` 3.25.76; run 334: the security-update job carried 11, then failed because `npm_and_yarn` cannot update `bun.lock`). Walk: the `e2e-mcp` suite and `scripts/flow-005-walk.sh` against the preview
 
 ## 1b — Real-traffic proof
 
