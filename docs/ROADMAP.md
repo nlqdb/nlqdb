@@ -8,6 +8,10 @@ scheduled run takes the first open, unblocked, unclaimed box
 [`END_GOAL.md`](END_GOAL.md) and names its number: KPIs A–C and the love gate
 are defined in `GLOBAL-043` item 9.
 
+## 0 — Fix first
+
+- [ ] Move `@modelcontextprotocol/sdk` to ≥ 1.32.0 (`apps/mcp`, `packages/mcp`, `tools/stranger-test`, `tests/e2e/mcp`, the root override) and `zod` to ≥ 4.6.6 (those plus `apps/api`, `packages/db`, `packages/errors`), with `agents` ≥ 0.33, then drop the three `dependabot.yml` ignores that hold them. Number: advisories matching the installed versions, 7 → 0 (6 on the SDK's 1.29.0, 1 on `zod` 3.25.76; run 334: the security-update job carried 11, then failed because `npm_and_yarn` cannot update `bun.lock`). Walk: the `e2e-mcp` suite and `scripts/flow-005-walk.sh` against the preview
+
 ## 1b — Real-traffic proof
 
 Postgres spike (market proof, `SPIKE_PG_URL`, `GLOBAL-043` item 10) and the
