@@ -1,8 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import type { NlqClient } from "@nlqdb/sdk";
 import { trace } from "@opentelemetry/api";
-import type { z } from "zod";
 import {
   type ApplyProposalInput,
   applyProposalInputShape,
@@ -60,23 +58,6 @@ const DEFAULT_LIST_CACHE_TTL_MS = 5000;
 // Minimal shape of the SDK's tool-handler `extra` arg — only fields we touch.
 type ToolExtra = { signal?: AbortSignal };
 
-// Non-recursive signature for `server.registerTool` — see the bind
-// cast inside `createServer` for the rationale.
-type ToolResponse = {
-  content: { type: "text"; text: string }[];
-  structuredContent?: Record<string, unknown>;
-  isError?: boolean;
-};
-// biome-ignore lint/suspicious/noExplicitAny: caller-narrowed via the per-handler `args: SpecificType` annotation
-type ToolHandler = (args: any, extra: ToolExtra) => Promise<ToolResponse>;
-type ToolDef = {
-  title?: string;
-  description?: string;
-  inputSchema?: Record<string, z.ZodTypeAny>;
-  annotations?: ToolAnnotations;
-};
-type RegisterTool = (name: string, def: ToolDef, handler: ToolHandler) => void;
-
 const tracer = trace.getTracer("@nlqdb/mcp");
 
 export function createServer(opts: ServerOptions): McpServer {
@@ -90,13 +71,8 @@ export function createServer(opts: ServerOptions): McpServer {
 
   const server = new McpServer({ name, version });
   const listCache = createListDatabasesCache(client, listDatabasesCacheTtlMs);
-  // SDK 1.29's `registerTool` is a deeply-generic overload set that
-  // trips TS2589 when its inference walks our zod shapes (the
-  // `.describe()` chains return `ZodEffects`). One cast at the binding
-  // skips the recursion; runtime semantics are unchanged.
-  const registerTool = server.registerTool.bind(server) as unknown as RegisterTool;
 
-  registerTool(
+  server.registerTool(
     "nlqdb_query",
     {
       title: "Query your agent's memory in natural language",
@@ -114,7 +90,7 @@ export function createServer(opts: ServerOptions): McpServer {
     },
   );
 
-  registerTool(
+  server.registerTool(
     "nlqdb_read",
     {
       title: "Read your agent's memory in natural language (never writes)",
@@ -138,7 +114,7 @@ export function createServer(opts: ServerOptions): McpServer {
     },
   );
 
-  registerTool(
+  server.registerTool(
     "nlqdb_list_databases",
     {
       title: "List your agent's memory databases",
@@ -155,7 +131,7 @@ export function createServer(opts: ServerOptions): McpServer {
     },
   );
 
-  registerTool(
+  server.registerTool(
     "nlqdb_describe",
     {
       title: "Describe one memory database",
@@ -176,7 +152,7 @@ export function createServer(opts: ServerOptions): McpServer {
     },
   );
 
-  registerTool(
+  server.registerTool(
     "nlqdb_remember",
     {
       title: "Remember something in your agent's memory",
@@ -195,7 +171,7 @@ export function createServer(opts: ServerOptions): McpServer {
     },
   );
 
-  registerTool(
+  server.registerTool(
     "nlqdb_insert",
     {
       title: "Insert rows; unseen tables and fields are created",
@@ -214,7 +190,7 @@ export function createServer(opts: ServerOptions): McpServer {
     },
   );
 
-  registerTool(
+  server.registerTool(
     "nlqdb_connect_database",
     {
       title: "Attach an existing database to nlqdb's DBA",
@@ -234,7 +210,7 @@ export function createServer(opts: ServerOptions): McpServer {
   );
 
   // GLOBAL-043 item 5 — the DBA's list and two verbs.
-  registerTool(
+  server.registerTool(
     "nlqdb_list_proposals",
     {
       title: "List the DBA's proposals on an attached database",
@@ -250,7 +226,7 @@ export function createServer(opts: ServerOptions): McpServer {
     },
   );
 
-  registerTool(
+  server.registerTool(
     "nlqdb_apply_proposal",
     {
       title: "Apply one of the DBA's proposals",
@@ -268,7 +244,7 @@ export function createServer(opts: ServerOptions): McpServer {
     },
   );
 
-  registerTool(
+  server.registerTool(
     "nlqdb_reject_proposal",
     {
       title: "Reject one of the DBA's proposals",
