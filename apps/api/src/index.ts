@@ -1103,10 +1103,7 @@ app.post("/v1/ask", requirePrincipal, async (c) => {
       } catch {
         span.setAttribute("nlqdb.ask.outcome", "byollm_unavailable");
         span.end();
-        return fail(c, "byollm_unavailable", {
-          message:
-            "Your stored BYOLLM key could not be unsealed; re-add it under your account keys.",
-        });
+        return fail(c, "byollm_unavailable");
       }
     }
 
@@ -1269,10 +1266,7 @@ app.post("/v1/ask", requirePrincipal, async (c) => {
       }
       span.setAttribute("nlqdb.ask.outcome", "byollm_gateway_unconfigured");
       span.end();
-      return fail(c, "byollm_unavailable", {
-        message:
-          "BYOLLM is not configured on this deployment; the built-in models are still available.",
-      });
+      return fail(c, "byollm_unavailable");
     }
 
     // SK-FRONTIER-001..004 — dormant founder-funded frontier lane. While
@@ -3687,9 +3681,7 @@ app.post("/v1/keys/byollm", requireSession, async (c) => {
       if (!result.ok) {
         span.setAttribute("nlqdb.keys.byollm.set.outcome", result.reason);
         if (result.reason === "kek_unconfigured") {
-          return fail(c, "byollm_unavailable", {
-            message: "BYOLLM key storage is not configured on this deployment.",
-          });
+          return fail(c, "byollm_unavailable");
         }
         return fail(c, "invalid_byollm_key", { message: result.message });
       }
@@ -3727,9 +3719,7 @@ app.get("/v1/keys/byollm", requireSession, async (c) => {
       const result = await byollmStatus(c.env.DB, c.env, session.user.id);
       if (!result.ok) {
         span.setAttribute("nlqdb.keys.byollm.status.outcome", "kek_unconfigured");
-        return fail(c, "byollm_unavailable", {
-          message: "BYOLLM key storage is not configured on this deployment.",
-        });
+        return fail(c, "byollm_unavailable");
       }
       span.setAttribute("nlqdb.keys.byollm.status.outcome", "ok");
       span.setAttribute("nlqdb.keys.byollm.configured", result.status !== null);
@@ -4469,9 +4459,7 @@ const connectByo = async (c: Context<AppEnv>) => {
     if (!tenantId || !canConnectDatabase(principal)) {
       span.setAttribute("nlqdb.db.connect.outcome", "connect_requires_account");
       span.end();
-      return fail(c, "connect_requires_account", {
-        message: "Connecting a database needs an account session or an sk_live key.",
-      });
+      return fail(c, "connect_requires_account");
     }
     span.setAttribute("nlqdb.user.id", tenantId);
 

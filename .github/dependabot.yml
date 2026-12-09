@@ -32,15 +32,6 @@ updates:
         versions: [">=3.0.0"]
       - dependency-name: "@opentelemetry/context-async-hooks"
         versions: [">=3.0.0"]
-      # agents pins @modelcontextprotocol/sdk exactly (root override keeps one copy);
-      # 0.33 also wants zod 4 and the split @modelcontextprotocol/server, so the
-      # three move together in one migration of apps/mcp, not a minor bump.
-      - dependency-name: "agents"
-        versions: [">=0.13.0"]
-      - dependency-name: "@modelcontextprotocol/sdk"
-        versions: [">=1.30.0"]
-      - dependency-name: "zod"
-        versions: [">=4.0.0"]
       # TypeScript 7 (the native port) ships no JS compiler API: astro check refuses it
       # and typedoc's gen crashes; wait until those tools support it.
       - dependency-name: "typescript"

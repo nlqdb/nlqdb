@@ -39,7 +39,7 @@ export type ErrorEntry<P> = {
   // output (`P`) is typed, and that is the whole point — parsing is what turns
   // an unvetted bag of fields into the declared, secret-free params.
   // biome-ignore lint/suspicious/noExplicitAny: unvetted schema input, by design.
-  params: z.ZodType<P, z.ZodTypeDef, any>;
+  params: z.ZodType<P, any>;
   message: (params: P) => string;
   action: (params: P) => string;
 };
