@@ -20,7 +20,7 @@
     "@nlqdb/events": "workspace:*",
     "@nlqdb/sdk": "workspace:*",
     "astro": "^7.4.14",
-    "posthog-js": "^1.456.4",
+    "posthog-js": "^1.457.11",
     "react": "^19",
     "react-dom": "^19",
     "three": "^0.187.0"
@@ -33,6 +33,6 @@
     "@types/three": "^0.187.0",
     "@types/react-dom": "^19",
     "typescript": "^6.0.3",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.171.0"
   }
 }

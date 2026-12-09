@@ -18,15 +18,15 @@
     "@nlqdb/elements": "workspace:*",
     "@nlqdb/sdk": "workspace:*",
     "@nlqdb/svelte": "workspace:*",
-    "@sveltejs/kit": "^3.4.1",
-    "svelte": "^5.59.2"
+    "@sveltejs/kit": "^3.5.0",
+    "svelte": "^5.60.2"
   },
   "devDependencies": {
     "@nlqdb/elements": "workspace:*",
     "@nlqdb/sdk": "workspace:*",
     "@nlqdb/svelte": "workspace:*",
-    "@sveltejs/kit": "^3.4.1",
-    "svelte": "^5.59.2",
+    "@sveltejs/kit": "^3.5.0",
+    "svelte": "^5.60.2",
     "typescript": "^6.0.3"
   }
 }
