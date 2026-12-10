@@ -196,20 +196,17 @@ if (sm.status !== 200) {
   }
 }
 
-// The wedge pages the reach loop exists to make win (R-02/R-03/R-04 in
-// docs/research/reach/INDEX.md). They earn ~0
-// impressions, which is exactly why the sections above cannot see them: a
-// search-analytics row exists only for a URL that got an impression, so a page
-// Google never crawled is indistinguishable there from one that ranks badly.
-// URL Inspection is the read that separates the two. Trailing slashes match
-// what sitemap.xml advertises (astro `trailingSlash: "always"`).
+// The pages the content & acquisition lane exists to make win (docs/ROADMAP.md):
+// the attach-first DBA `/solve` pages and the brand page, the one titled with
+// the query `nlq`. Low-impression pages are invisible to the sections above (a
+// search-analytics row exists only for a URL that got an impression), so URL
+// Inspection is the read that separates "never crawled" from "ranks badly".
+// Trailing slashes match what the sitemaps advertise.
 const INTENT_URLS = [
-  "https://nlqdb.com/agents/",
-  "https://nlqdb.com/solve/best-way-to-store-agent-memory/",
-  "https://nlqdb.com/solve/build-vs-buy-agent-memory/",
-  "https://nlqdb.com/solve/expire-old-agent-memory/",
-  "https://nlqdb.com/solve/agent-memory-mcp-server/",
-  "https://docs.nlqdb.com/agent-memory/",
+  "https://nlqdb.com/solve/postgres-find-missing-indexes/",
+  "https://nlqdb.com/solve/reduce-cloudflare-d1-rows-read/",
+  "https://nlqdb.com/solve/postgres-slow-query-which-index/",
+  "https://docs.nlqdb.com/cli/",
 ];
 
 type IndexStatus = {
@@ -220,7 +217,7 @@ type IndexStatus = {
   userCanonical?: string;
 };
 
-console.info("\n## Index status — per-URL, the wedge pages (URL Inspection API)");
+console.info("\n## Index status — per-URL, the lane pages (URL Inspection API)");
 let indexed = 0;
 let inspected = 0;
 for (const url of INTENT_URLS) {
@@ -269,4 +266,4 @@ for (const url of INTENT_URLS) {
     `  ${(r.coverageState ?? r.verdict ?? "unknown").padEnd(38)} ${crawl.padEnd(18)} ${url}${drift}`,
   );
 }
-console.info(`  → ${indexed} indexed / ${inspected} read of ${INTENT_URLS.length} wedge pages`);
+console.info(`  → ${indexed} indexed / ${inspected} read of ${INTENT_URLS.length} lane pages`);

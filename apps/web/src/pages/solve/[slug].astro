@@ -186,6 +186,10 @@ const breadcrumbLd = breadcrumbJsonLd(
                 <p class="slv__demo-label">Run in your terminal</p>
                 <pre class="slv__demo-snippet"><code>{attachCommand}</code></pre>
                 <p class="slv__demo-foot" set:html={renderInline(s.demoWhy)} />
+                {/* Crawl path into the brand page (titled `nlq`, Crawled – not indexed): links from indexed siblings lift its crawl priority. */}
+                <p class="slv__demo-foot">
+                  Every command and flag: the <a href="https://docs.nlqdb.com/cli/">nlq CLI reference</a>.
+                </p>
                 <a class="cta slv__attach-btn" href={appHref("/app/connect/")}>
                   Or attach in the browser &rarr;
                 </a>
