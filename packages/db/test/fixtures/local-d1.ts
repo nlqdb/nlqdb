@@ -3,7 +3,7 @@
 // and `fetch` is answered in the REST `query` endpoint's shape. Shared by the
 // observer's tests here and the attach door's in `apps/api`.
 
-import { Miniflare } from "miniflare";
+import { Miniflare, type MiniflareOptions } from "miniflare";
 import { type D1BatchFn, type D1Target, d1RestBatch } from "../../src/index.ts";
 
 export const D1_TARGET: D1Target = {
@@ -19,8 +19,21 @@ export type LocalD1 = {
   dispose: () => Promise<void>;
 };
 
+// One worker binding D1 databases DB0..DB<n-1>; miniflare 5 takes config-shaped workers only.
+function workerWithD1s(n: number): MiniflareOptions {
+  const env = Object.fromEntries(
+    Array.from({ length: n }, (_, i) => [`DB${i}`, { type: "d1" as const, id: `DB${i}` }]),
+  );
+  const contents = "export default { fetch() { return new Response('') } }";
+  const manifest = {
+    mainModule: "w.mjs",
+    modules: { "w.mjs": { type: "esm" as const, contents } },
+  };
+  return { workers: [{ config: { name: "d1", compatibilityDate: "2026-12-01", manifest, env } }] };
+}
+
 export function localD1(): LocalD1 {
-  const mf = new Miniflare({ modules: true, script: "export default {}", d1Databases: [] });
+  const mf = new Miniflare(workerWithD1s(0));
   let fresh = 0;
   let requests = 0;
   return {
@@ -28,11 +41,7 @@ export function localD1(): LocalD1 {
     dispose: () => mf.dispose(),
     async open(schema) {
       const name = `DB${fresh++}`;
-      await mf.setOptions({
-        modules: true,
-        script: "export default { fetch() { return new Response('') } }",
-        d1Databases: Array.from({ length: fresh }, (_, i) => `DB${i}`),
-      });
+      await mf.setOptions(workerWithD1s(fresh));
       const db = await mf.getD1Database(name);
       if (schema) await db.exec(schema.replace(/\n\s*/g, " ").replace(/;\s*/g, ";\n"));
       const fetchFn = (async (_url: string, init: RequestInit) => {

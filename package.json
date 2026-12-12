@@ -41,7 +41,6 @@
   },
   "overrides": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "hono": "^4.12.25",
     "shell-quote": "^1.12.0",
     "qs": "^6.16.1",
     "postcss": "^8.5.32",
