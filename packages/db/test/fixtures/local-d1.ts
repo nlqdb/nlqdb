@@ -19,7 +19,8 @@ export type LocalD1 = {
   dispose: () => Promise<void>;
 };
 
-// One worker binding D1 databases DB0..DB<n-1>; miniflare 5 takes config-shaped workers only.
+// One worker binding D1 databases DB0..DB<n-1>; miniflare 5 takes config-shaped workers only,
+// and defaults its cross-process dev registry on, which an isolated test instance must not join.
 function workerWithD1s(n: number): MiniflareOptions {
   const env = Object.fromEntries(
     Array.from({ length: n }, (_, i) => [`DB${i}`, { type: "d1" as const, id: `DB${i}` }]),
@@ -29,7 +30,10 @@ function workerWithD1s(n: number): MiniflareOptions {
     mainModule: "w.mjs",
     modules: { "w.mjs": { type: "esm" as const, contents } },
   };
-  return { workers: [{ config: { name: "d1", compatibilityDate: "2026-12-01", manifest, env } }] };
+  return {
+    enableDevRegistry: false,
+    workers: [{ config: { name: "d1", compatibilityDate: "2026-12-01", manifest, env } }],
+  };
 }
 
 export function localD1(): LocalD1 {
