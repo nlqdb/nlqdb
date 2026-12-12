@@ -19,7 +19,7 @@
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   },
-  "//overrides": "Advisory floors mirroring the root workspace's own overrides, so this out-of-workspace suite resolves what production does. The hono/@hono/node-server/fast-uri/body-parser chain is transitive under @modelcontextprotocol/sdk, whose ranges still admit the vulnerable versions, and none of it executes here — the suite drives the server over InMemoryTransport, never an HTTP listener.",
+  "//overrides": "Advisory floors mirroring the root workspace's own overrides, so this out-of-workspace suite resolves what production does. The hono/@hono/node-server/fast-uri/body-parser chain is transitive under @modelcontextprotocol/sdk, whose ranges still admit the vulnerable versions, and none of it executes here — the suite drives the server over InMemoryTransport, never an HTTP listener. The root drops its hono floor (it would hold apps/api off hono 5); its lockfile pins the SDK's nested hono 4 instead.",
   "overrides": {
     "vite": "^8.1.5",
     "postcss": "^8.5.23",
