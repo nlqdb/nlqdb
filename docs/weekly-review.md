@@ -3,7 +3,7 @@
 Current-state audit of `/daily` (≤ 4 KB, overwritten weekly). Window
 12-06 → 12-12: runs 329–340 (#1336–#1342, #1346–#1349, #1353) and five
 bot bumps (#1343–#1345, #1350, #1352). Focus set: **rows 12–13 un-darked:
-nlqdb-api 5xx rate and wall-time p50 / p99 read by `cf-quota.ts` every run.**
+nlqdb-api 5xx rate and wall-time p50 / p95 read by `cf-quota.ts` every run.**
 
 ## Worst: the week moved no number toward a goal (checks 1–2)
 
