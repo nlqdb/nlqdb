@@ -145,6 +145,7 @@ for (const date of [...kvByDay.keys()].sort()) {
   console.info(`${date}  ${cells.join("  ")}`);
 }
 
+// `errors` counts failed invocations (thrown, exceeded resources, internal error), not 5xx.
 // Fetch only: the cron ticks run minutes each and would swamp the request p95. Wall time
 // includes ctx.waitUntil work after the response, so it bounds user latency from above.
 const apiFilter = `date_geq:"${since}",scriptName:"nlqdb-api",eventType:"fetch"`;
@@ -157,7 +158,7 @@ const api = await gql<{
   fivexx: { sum: { requests: number }; dimensions: { date: string } }[];
 }>(
   "nlqdb-api",
-  `days:workersInvocationsAdaptive(limit:100,filter:{${apiFilter}}){sum{requests errors}quantiles{wallTimeP50 wallTimeP95}dimensions{date}}` +
+  `days:workersInvocationsAdaptive(limit:1000,filter:{${apiFilter}}){sum{requests errors}quantiles{wallTimeP50 wallTimeP95}dimensions{date}}` +
     `fivexx:workersInvocationsAdaptive(limit:1000,filter:{${apiFilter},httpResponseStatus_geq:500}){sum{requests}dimensions{date}}`,
 );
 const fivexxByDay = new Map<string, number>();
@@ -175,7 +176,7 @@ for (const d of api.days.sort((a, b) => a.dimensions.date.localeCompare(b.dimens
   reqs += d.sum.requests;
   errs += fivexx;
   console.info(
-    `${d.dimensions.date}  ${String(d.sum.requests).padStart(6)} req  5xx ${fivexx} = ${((100 * fivexx) / d.sum.requests).toFixed(2)} %  thrown ${d.sum.errors}  p50 ${ms(d.quantiles.wallTimeP50)}  p95 ${ms(d.quantiles.wallTimeP95)}`,
+    `${d.dimensions.date}  ${String(d.sum.requests).padStart(6)} req  5xx ${fivexx} = ${((100 * fivexx) / d.sum.requests).toFixed(2)} %  failed ${d.sum.errors}  p50 ${ms(d.quantiles.wallTimeP50)}  p95 ${ms(d.quantiles.wallTimeP95)}`,
   );
 }
 if (reqs > 0)
