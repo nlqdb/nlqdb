@@ -8,6 +8,10 @@ scheduled run takes the first open, unblocked, unclaimed box
 [`END_GOAL.md`](END_GOAL.md) and names its number: KPIs A–C and the love gate
 are defined in `GLOBAL-043` item 9.
 
+## 0 — Fix-first
+
+- [ ] Un-dark scorecard rows 12–13: `scripts/cf-quota.ts` (the one CF GraphQL module) also prints nlqdb-api requests, 5xx and wall-time p50 / p99 per UTC day from `workersInvocationsAdaptive` (the token already reads it, `/weekly` 12-13). Number: rows 12–13 days carried 139 → 0; first reading 0.20 % 5xx (12-06→12-12)
+
 ## 1b — Real-traffic proof
 
 Postgres spike (market proof, `SPIKE_PG_URL`, `GLOBAL-043` item 10) and the
