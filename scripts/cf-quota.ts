@@ -7,6 +7,9 @@
 // attach job). KV writes back Better Auth's session storage, so its cap is a
 // sign-in outage too. Limits: developers.cloudflare.com/d1/platform/limits/,
 // developers.cloudflare.com/kv/platform/limits/
+// It also prints nlqdb-api's fetch requests, 5xx rate and wall-time p50 / p95
+// per UTC day — the GLOBAL-025 error-rate and latency floors (scorecard
+// rows 12–13), read from the same GraphQL API.
 //
 // Auth: CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN (the token rum-pull uses).
 // Usage: bun scripts/cf-quota.ts [--days 7]   # exits 1 when the latest day is over a cap
@@ -42,29 +45,34 @@ async function call(method: string, url: string, body?: string): Promise<unknown
   return JSON.parse(res.body);
 }
 
+/** One account-scoped GraphQL read; `body` is what goes inside `accounts(...){}`. */
+async function gql<T>(label: string, body: string): Promise<T> {
+  const query = `query{viewer{accounts(filter:{accountTag:"${account}"}){${body}}}}`;
+  const res = (await call("POST", `${API}/graphql`, JSON.stringify({ query }))) as {
+    errors?: unknown[];
+    data?: { viewer: { accounts: T[] } };
+  };
+  const row = res.data?.viewer.accounts[0];
+  if (res.errors?.length) die(`GraphQL (${label}): ${JSON.stringify(res.errors).slice(0, 300)}`);
+  if (!row) die(`GraphQL (${label}): no account ${account} — check the account id and token scope`);
+  return row;
+}
+
 const list = (await call("GET", `${API}/accounts/${account}/d1/database?per_page=100`)) as {
   result: { uuid: string; name: string }[];
 };
 const names = new Map(list.result.map((d) => [d.uuid, d.name]));
 
 const since = new Date(Date.now() - (days - 1) * 86400_000).toISOString().slice(0, 10);
-const query = `query{viewer{accounts(filter:{accountTag:"${account}"}){d1AnalyticsAdaptiveGroups(limit:1000,filter:{date_geq:"${since}"}){sum{rowsRead}dimensions{date databaseId}}}}}`;
-const gql = (await call("POST", `${API}/graphql`, JSON.stringify({ query }))) as {
-  errors?: unknown[];
-  data?: {
-    viewer: {
-      accounts: {
-        d1AnalyticsAdaptiveGroups: {
-          sum: { rowsRead: number };
-          dimensions: { date: string; databaseId: string };
-        }[];
-      }[];
-    };
-  };
-};
-if (gql.errors?.length || !gql.data) die(`GraphQL: ${JSON.stringify(gql.errors).slice(0, 300)}`);
-
-const groups = gql.data.viewer.accounts[0]?.d1AnalyticsAdaptiveGroups ?? [];
+const { d1AnalyticsAdaptiveGroups: groups } = await gql<{
+  d1AnalyticsAdaptiveGroups: {
+    sum: { rowsRead: number };
+    dimensions: { date: string; databaseId: string };
+  }[];
+}>(
+  "D1",
+  `d1AnalyticsAdaptiveGroups(limit:1000,filter:{date_geq:"${since}"}){sum{rowsRead}dimensions{date databaseId}}`,
+);
 // nlqdb's own DBs read every day, so an empty answer is a wrong account or scope, not 0 %.
 if (groups.length === 0)
   die(`no D1 analytics since ${since} — check the account id and token scope`);
@@ -99,25 +107,18 @@ const kvNs = (await call(
   result: { id: string; title: string }[];
 };
 const kvNames = new Map(kvNs.result.map((n) => [n.id, n.title]));
-const kvQuery = `query{viewer{accounts(filter:{accountTag:"${account}"}){kvOperationsAdaptiveGroups(limit:1000,filter:{date_geq:"${since}"}){sum{requests}dimensions{date namespaceId actionType}}}}}`;
-const kvGql = (await call("POST", `${API}/graphql`, JSON.stringify({ query: kvQuery }))) as {
-  errors?: unknown[];
-  data?: {
-    viewer: {
-      accounts: {
-        kvOperationsAdaptiveGroups: {
-          sum: { requests: number };
-          dimensions: { date: string; namespaceId: string; actionType: string };
-        }[];
-      }[];
-    };
-  };
-};
-if (kvGql.errors?.length || !kvGql.data)
-  die(`GraphQL (KV): ${JSON.stringify(kvGql.errors).slice(0, 300)}`);
+const { kvOperationsAdaptiveGroups: kvGroups } = await gql<{
+  kvOperationsAdaptiveGroups: {
+    sum: { requests: number };
+    dimensions: { date: string; namespaceId: string; actionType: string };
+  }[];
+}>(
+  "KV",
+  `kvOperationsAdaptiveGroups(limit:1000,filter:{date_geq:"${since}"}){sum{requests}dimensions{date namespaceId actionType}}`,
+);
 // date → action → namespace → ops
 const kvByDay = new Map<string, Map<string, Map<string, number>>>();
-for (const g of kvGql.data.viewer.accounts[0]?.kvOperationsAdaptiveGroups ?? []) {
+for (const g of kvGroups) {
   const { date, actionType, namespaceId } = g.dimensions;
   const day = kvByDay.get(date) ?? new Map<string, Map<string, number>>();
   const ns = day.get(actionType) ?? new Map<string, number>();
@@ -143,4 +144,44 @@ for (const date of [...kvByDay.keys()].sort()) {
   });
   console.info(`${date}  ${cells.join("  ")}`);
 }
+
+// `errors` counts failed invocations (thrown, exceeded resources, internal error), not 5xx.
+// Fetch only: the cron ticks run minutes each and would swamp the request p95. Wall time
+// includes ctx.waitUntil work after the response, so it bounds user latency from above.
+const apiFilter = `date_geq:"${since}",scriptName:"nlqdb-api",eventType:"fetch"`;
+const api = await gql<{
+  days: {
+    sum: { requests: number; errors: number };
+    quantiles: { wallTimeP50: number; wallTimeP95: number };
+    dimensions: { date: string };
+  }[];
+  fivexx: { sum: { requests: number }; dimensions: { date: string } }[];
+}>(
+  "nlqdb-api",
+  `days:workersInvocationsAdaptive(limit:1000,filter:{${apiFilter}}){sum{requests errors}quantiles{wallTimeP50 wallTimeP95}dimensions{date}}` +
+    `fivexx:workersInvocationsAdaptive(limit:1000,filter:{${apiFilter},httpResponseStatus_geq:500}){sum{requests}dimensions{date}}`,
+);
+const fivexxByDay = new Map<string, number>();
+for (const g of api.fivexx)
+  fivexxByDay.set(g.dimensions.date, (fivexxByDay.get(g.dimensions.date) ?? 0) + g.sum.requests);
+const ms = (us: number) =>
+  us >= 1e6 ? `${(us / 1e6).toFixed(2)} s` : `${(us / 1e3).toFixed(1)} ms`;
+console.info("\n# nlqdb-api fetch per UTC day — 5xx rate, wall-time p50 / p95");
+// A quiet window (e.g. --days 1 just past midnight UTC) is a reading, not a cap breach, so no exit 1.
+if (api.days.length === 0) console.info(`no nlqdb-api fetch invocations since ${since}`);
+let reqs = 0;
+let errs = 0;
+for (const d of api.days.sort((a, b) => a.dimensions.date.localeCompare(b.dimensions.date))) {
+  const fivexx = fivexxByDay.get(d.dimensions.date) ?? 0;
+  reqs += d.sum.requests;
+  errs += fivexx;
+  console.info(
+    `${d.dimensions.date}  ${String(d.sum.requests).padStart(6)} req  5xx ${fivexx} = ${((100 * fivexx) / d.sum.requests).toFixed(2)} %  failed ${d.sum.errors}  p50 ${ms(d.quantiles.wallTimeP50)}  p95 ${ms(d.quantiles.wallTimeP95)}`,
+  );
+}
+if (reqs > 0)
+  console.info(
+    `window  ${String(reqs).padStart(6)} req  5xx ${errs} = ${((100 * errs) / reqs).toFixed(2)} %`,
+  );
+
 if (over) process.exit(1);
