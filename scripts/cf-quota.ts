@@ -53,8 +53,8 @@ async function gql<T>(label: string, body: string): Promise<T> {
     data?: { viewer: { accounts: T[] } };
   };
   const row = res.data?.viewer.accounts[0];
-  if (res.errors?.length || !row)
-    die(`GraphQL (${label}): ${JSON.stringify(res.errors).slice(0, 300)}`);
+  if (res.errors?.length) die(`GraphQL (${label}): ${JSON.stringify(res.errors).slice(0, 300)}`);
+  if (!row) die(`GraphQL (${label}): no account ${account} — check the account id and token scope`);
   return row;
 }
 
@@ -145,7 +145,8 @@ for (const date of [...kvByDay.keys()].sort()) {
   console.info(`${date}  ${cells.join("  ")}`);
 }
 
-// Fetch only: the cron ticks run minutes each and would swamp the request p95.
+// Fetch only: the cron ticks run minutes each and would swamp the request p95. Wall time
+// includes ctx.waitUntil work after the response, so it bounds user latency from above.
 const apiFilter = `date_geq:"${since}",scriptName:"nlqdb-api",eventType:"fetch"`;
 const api = await gql<{
   days: {
@@ -159,14 +160,14 @@ const api = await gql<{
   `days:workersInvocationsAdaptive(limit:100,filter:{${apiFilter}}){sum{requests errors}quantiles{wallTimeP50 wallTimeP95}dimensions{date}}` +
     `fivexx:workersInvocationsAdaptive(limit:1000,filter:{${apiFilter},httpResponseStatus_geq:500}){sum{requests}dimensions{date}}`,
 );
-// The API answers health checks every day, so no rows means a wrong scope, not a quiet day.
-if (api.days.length === 0) die(`no nlqdb-api invocations since ${since} — check the token scope`);
 const fivexxByDay = new Map<string, number>();
 for (const g of api.fivexx)
   fivexxByDay.set(g.dimensions.date, (fivexxByDay.get(g.dimensions.date) ?? 0) + g.sum.requests);
 const ms = (us: number) =>
   us >= 1e6 ? `${(us / 1e6).toFixed(2)} s` : `${(us / 1e3).toFixed(1)} ms`;
 console.info("\n# nlqdb-api fetch per UTC day — 5xx rate, wall-time p50 / p95");
+// A quiet window (e.g. --days 1 just past midnight UTC) is a reading, not a cap breach, so no exit 1.
+if (api.days.length === 0) console.info(`no nlqdb-api fetch invocations since ${since}`);
 let reqs = 0;
 let errs = 0;
 for (const d of api.days.sort((a, b) => a.dimensions.date.localeCompare(b.dimensions.date))) {
@@ -177,8 +178,9 @@ for (const d of api.days.sort((a, b) => a.dimensions.date.localeCompare(b.dimens
     `${d.dimensions.date}  ${String(d.sum.requests).padStart(6)} req  5xx ${fivexx} = ${((100 * fivexx) / d.sum.requests).toFixed(2)} %  thrown ${d.sum.errors}  p50 ${ms(d.quantiles.wallTimeP50)}  p95 ${ms(d.quantiles.wallTimeP95)}`,
   );
 }
-console.info(
-  `window  ${String(reqs).padStart(6)} req  5xx ${errs} = ${((100 * errs) / reqs).toFixed(2)} %`,
-);
+if (reqs > 0)
+  console.info(
+    `window  ${String(reqs).padStart(6)} req  5xx ${errs} = ${((100 * errs) / reqs).toFixed(2)} %`,
+  );
 
 if (over) process.exit(1);
