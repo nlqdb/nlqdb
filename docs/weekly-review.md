@@ -25,10 +25,11 @@ Row 12 says "no CF-analytics container access"; untrue. The
 `CLOUDFLARE_API_TOKEN` that `cf-quota.ts` uses reads
 `workersInvocationsAdaptive` today: nlqdb-api 12-06→12-12 had 6,525
 invocations, 4,008 HTTP, **8 × 502 = 0.20 % 5xx**, 2 thrown exceptions
-(12-07, 12-08). Rows 12–13 were carried 139 d for want of one GraphQL
-query. That is the focus, as a `ROADMAP.md` § 0 box so a run pulls it.
-Row 15 (E2E 0.24): sdk and examples last passed 11-27, agent-dispatchable.
-Rows 8–9 stay dark by rule 8.
+(12-07, 12-08); five of the 502s fell in one hour (12-07 19:00 UTC), over
+`GLOBAL-025`'s < 0.1 % 5xx floor. Rows 12–13 were carried 139 d for want
+of one GraphQL query. That is the focus, as a `ROADMAP.md` § 0 box so a
+run pulls it. Row 15 (E2E 0.22): sdk and examples last passed 11-27,
+agent-dispatchable. Rows 8–9 stay dark by rule 8.
 
 ## Delta integrity (check 5): held
 
