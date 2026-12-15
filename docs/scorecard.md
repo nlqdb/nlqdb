@@ -69,4 +69,4 @@ run. Current state only — no changelog. History: `git log` +
 
 ## Last change
 
-**2026-12-15 (run 345)** — **Null run: every `ROADMAP.md` box is ⛔ or date-gated.** Rows re-measured: nlqdb-api 7-day 5xx 0.07 % → 0.09 % (4 of 4,448; one 502 on 12-15), still under its 0.1 % floor; 12-14 closed at p95 1.58 s; D1 12-14 closed at 56 % (`omer-board` 1.28 M), 12-15 12 % by 02:45 UTC; KV writes 2 % / 6 %; GSC 28d 1,458 → 1,430 impr / 9 clicks (pos 26.2), lane pages indexed 2/4, DR4 0.0; Dogfood write for #1358 passed; E2E freshness 0.16 → 0.14 (decay). Step 3: drip no-op (0 pending). No revert.
+**2026-12-15 (run 345)** — **Null run: every `ROADMAP.md` box is ⛔ or date-gated.** Rows re-measured: nlqdb-api 7-day 5xx 0.07 % → 0.09 % (4 of 4,448; one 502 on 12-15), still under its 0.1 % floor; 12-14 closed at p95 1.58 s; D1 12-14 closed at 56 % (`omer-board` 1.28 M), 12-15 12 % by 02:45 UTC; KV writes 12-14 closed at 2 %, 12-15 6 % by 02:45 UTC; GSC 28d 1,458 → 1,430 impr / 9 clicks (pos 26.2), lane pages indexed 2/4, DR4 0.0; Dogfood write for #1358 passed; E2E freshness 0.16 → 0.14 (decay). Step 3: drip no-op (0 pending). No revert.
