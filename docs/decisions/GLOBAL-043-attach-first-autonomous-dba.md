@@ -168,8 +168,8 @@ iterate → retro → cleanup loop stand.
     paused since `GLOBAL-041`): the **content & acquisition lane** works
     from its own [`ROADMAP.md`](../ROADMAP.md) section whenever no sequence
     box is open and unblocked, and every worker run does the `/daily` step-3
-    content pass (dev.to syndication, `SK-BLOG-003`, and one comment
-    engaged). Its standing goal is the SEO one (founder, 2026-11-07):
+    content pass (dev.to syndication, `SK-BLOG-003`). Its standing goal is
+    the SEO one (founder, 2026-11-07):
     **1,000 Google clicks / 28 d** across `nlqdb.com` + `docs.nlqdb.com`
     (GSC; 22 on 2026-11-07) and **Ahrefs DR4 ≥ 20** for `nlqdb.com` (0),
     by 2027-05-07. The engine stays depth only; the EK track stays paused.
