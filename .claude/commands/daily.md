@@ -213,8 +213,7 @@ dev.to, through `scripts/syndicate-devto.ts` (`SK-BLOG-003`,
 
 `--list`, then, if one is pending, `--post <oldest slug> --tags …` (1–4 tags
 from the post's topic). The 20 h drip guard makes every run but the day's
-first a clean no-op. No comment replies: readers don't read them (founder,
-2026-12-18).
+first a clean no-op.
 
 ### 4 — Ship
 

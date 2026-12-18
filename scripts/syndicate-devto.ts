@@ -44,11 +44,9 @@ const MAX_RETRY_WAIT_S = 120;
 const DEVTO_SOURCE = "devto";
 
 interface DevToArticle {
-  id: number;
   canonical_url: string | null;
   published_at: string | null;
   url: string;
-  title: string;
 }
 
 interface HttpResponse {
@@ -214,7 +212,7 @@ function blockToMarkdown(block: BlogBlock): string {
   }
 }
 
-export function buildBody(post: BlogPost, canonical: string): string {
+function buildBody(post: BlogPost, canonical: string): string {
   // The API `canonical_url` field stays the clean URL (rel=canonical for SEO
   // dedup); the human-facing read-through link carries ?utm_source=devto so a
   // dev.to→nlqdb.com visit is captured as `devto`, not the flaky referrer host.
