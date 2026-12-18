@@ -5,7 +5,7 @@
 // NOT leak into the thrown error.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { makeEmailSender } from "../src/index.ts";
+import { EmailRateLimitedError, makeEmailSender } from "../src/index.ts";
 
 describe("makeEmailSender", () => {
   afterEach(() => {
@@ -93,6 +93,28 @@ describe("makeEmailSender", () => {
     // error. The body goes to console.error for triage instead.
     expect(errMsg).not.toContain("u-secret@example.com");
     expect(errMsg).not.toContain("bounced");
+  });
+
+  it("throws EmailRateLimitedError on Resend 429, carrying its retry-after", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // The recorded 2026-12-17 body: Resend's per-team 10 req/s cap.
+    const body =
+      '{"message":"Too many requests. You can only make 10 requests per second.","name":"rate_limit_exceeded","statusCode":429}';
+    const send = (headers: Record<string, string>) =>
+      makeEmailSender({
+        apiKey: "re_x",
+        from: "x",
+        fetch: vi.fn<typeof fetch>(async () => new Response(body, { status: 429, headers })),
+      })({ to: "a@b.com", subject: "s", text: "t" }).catch((e: unknown) => e);
+    const withHeader = await send({ "retry-after": "2" });
+    expect(withHeader).toBeInstanceOf(EmailRateLimitedError);
+    expect((withHeader as EmailRateLimitedError).retryAfterSeconds).toBe(2);
+    expect((withHeader as Error).message).toBe("resend send failed: HTTP 429");
+    // Absent or garbled header: the cap is per second, so 1 s.
+    expect(((await send({})) as EmailRateLimitedError).retryAfterSeconds).toBe(1);
+    expect(
+      ((await send({ "retry-after": "soon" })) as EmailRateLimitedError).retryAfterSeconds,
+    ).toBe(1);
   });
 
   it("aborts and rejects when the Resend fetch exceeds the timeout", async () => {

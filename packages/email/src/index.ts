@@ -9,8 +9,9 @@
 // `sendEmail` is fail-loud by design: a magic-link send that thinks it
 // succeeded but didn't would silently lock the user out. The caller (Better
 // Auth's `sendMagicLink`) propagates the throw, which surfaces as a 5xx so
-// the UI can show "couldn't send, try again". Best-effort callers (dunning)
-// catch the throw themselves.
+// the UI can show "couldn't send, try again" — or a 429 when Resend's rate cap
+// refused it (`EmailRateLimitedError`). Best-effort callers (dunning) catch
+// the throw themselves.
 //
 // Error message hygiene: the thrown Error contains ONLY the HTTP status —
 // never the response body. Resend's error envelopes echo the destination
@@ -64,6 +65,18 @@ export type EmailMessage = {
 };
 
 export type EmailSender = (msg: EmailMessage) => Promise<void>;
+
+/**
+ * Resend refused the send for rate (HTTP 429: its per-team requests-per-second
+ * cap). Only a burst of sends trips it, so callers answer 429, not 5xx
+ * (2026-12-17: one client's 2 s bursts turned 32 sign-ins into 500s).
+ */
+export class EmailRateLimitedError extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super("resend send failed: HTTP 429");
+    this.name = "EmailRateLimitedError";
+  }
+}
 
 export type ResendConfig = {
   apiKey: string | undefined;
@@ -125,6 +138,12 @@ export function makeEmailSender(cfg: ResendConfig): EmailSender {
         status: res.status,
         body: body.slice(0, 1024),
       });
+      if (res.status === 429) {
+        const retryAfter = Number(res.headers.get("retry-after"));
+        throw new EmailRateLimitedError(
+          Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : 1,
+        );
+      }
       throw new Error(`resend send failed: HTTP ${res.status}`);
     }
   };
