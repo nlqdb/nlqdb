@@ -24,6 +24,7 @@ import { recordAnonAdoption } from "./anon-adopt.ts";
 import { makeAclRetarget } from "./anon-adopt-regrant.ts";
 import { buildClearCookie, readStashCookie, verifyAnonStash } from "./anon-stash.ts";
 import { rememberMagicLinkRecipient } from "./auth/failure-report.ts";
+import { magicLinkSendError } from "./auth/magic-link-send-error.ts";
 import { hashEmail, makeMagicLinkThrottle } from "./auth/magic-link-throttle.ts";
 import { sinkEmail } from "./auth/mock-email-sink.ts";
 import { captureVerifyUrl } from "./auth/mock-idp.ts";
@@ -354,15 +355,15 @@ export const auth = betterAuth({
           if (waitUntil) waitUntil(remember);
           else await remember;
         } catch (err) {
-          // Resend outage / network / config error. Roll back the
-          // counter so a single transient failure doesn't burn one of
+          // Resend outage / rate cap / network / config error. Roll back
+          // the counter so a single transient failure doesn't burn one of
           // the user's three sends in this window — otherwise a brief
           // Resend hiccup looks identical to abuse from the user's
-          // side. Re-throw so Better Auth surfaces a 5xx and the UI
+          // side. Re-throw (a rate cap as 429, the rest as 5xx) so the UI
           // can show "couldn't send, try again" instead of a phantom
           // success.
           await magicLinkThrottle.rollback(emailHash);
-          throw err;
+          throw magicLinkSendError(err);
         }
       },
     }),
