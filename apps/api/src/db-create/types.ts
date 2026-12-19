@@ -117,10 +117,7 @@ export type ExtendSchemaResult =
 // alias so its caller doesn't need a second import path.
 
 export type CompileFailureReason =
-  | "duplicate_identifier"
-  | "fk_target_not_found"
-  | "reserved_word"
-  | "primary_key_column_missing";
+  "duplicate_identifier" | "fk_target_not_found" | "reserved_word" | "primary_key_column_missing";
 
 export type CompileDdlResult =
   | { ok: true; statements: string[] }
@@ -136,10 +133,7 @@ export type CompileDdlResult =
 // emitted set — single source of truth, lives there.
 
 export type DdlValidationFailureReason =
-  | "parse_failed"
-  | "destructive_verb"
-  | "system_schema_ref"
-  | "side_effect_function";
+  "parse_failed" | "destructive_verb" | "system_schema_ref" | "side_effect_function";
 
 export type DdlValidationResult =
   | { ok: true }

@@ -76,8 +76,7 @@ export type ParsedClickhouseUrl = {
 };
 
 export type ParseClickhouseUrlResult =
-  | { ok: true; parsed: ParsedClickhouseUrl }
-  | { ok: false; message: string };
+  { ok: true; parsed: ParsedClickhouseUrl } | { ok: false; message: string };
 
 // `decodeURIComponent` throws on a malformed percent-escape; for a
 // display-only field we'd rather show the raw token than reject the whole

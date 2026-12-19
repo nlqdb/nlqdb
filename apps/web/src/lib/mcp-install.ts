@@ -34,13 +34,7 @@
 //     https://developers.openai.com/codex/config-reference
 
 export type McpHostId =
-  | "claude"
-  | "cursor"
-  | "windsurf"
-  | "zed"
-  | "vscode"
-  | "claude-code"
-  | "codex";
+  "claude" | "cursor" | "windsurf" | "zed" | "vscode" | "claude-code" | "codex";
 
 export interface McpHostEntry {
   id: McpHostId;

@@ -47,10 +47,7 @@ export type CompileDdlResult =
   | { ok: false; reason: CompileFailureReason; details?: unknown };
 
 export type CompileFailureReason =
-  | "duplicate_identifier"
-  | "fk_target_not_found"
-  | "reserved_word"
-  | "primary_key_column_missing";
+  "duplicate_identifier" | "fk_target_not_found" | "reserved_word" | "primary_key_column_missing";
 
 // Defensive PG reserved-word list. The Zod gate in @nlqdb/db/types
 // rejects non-identifier characters; this catches the *legal-shape

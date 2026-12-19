@@ -72,8 +72,7 @@ export type RunnerReject =
   | { reason: "phase_failed"; detail: string };
 
 export type RunnerOutcome =
-  | { ok: true; draft: ImportDraft }
-  | ({ ok: false; draft: ImportDraft | null } & RunnerReject);
+  { ok: true; draft: ImportDraft } | ({ ok: false; draft: ImportDraft | null } & RunnerReject);
 
 // ── Credential-value guard (runner-owned, applies to every pack) ───────
 //

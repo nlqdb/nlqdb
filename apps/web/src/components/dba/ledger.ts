@@ -49,8 +49,7 @@ const ms = (n: number) => `${n < 10 ? n.toFixed(2) : n.toFixed(0)} ms`;
 // or one sentence the row shows in place — never a silent failure.
 export type Verb = "apply" | "reject";
 export type Decision =
-  | { ok: true; status: DbaChange["status"]; note?: string }
-  | { ok: false; message: string };
+  { ok: true; status: DbaChange["status"]; note?: string } | { ok: false; message: string };
 
 export async function decide(
   client: Pick<NlqClient, "applyProposal" | "rejectProposal">,

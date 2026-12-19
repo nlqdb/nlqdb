@@ -11,12 +11,7 @@
 import { useEffect, useRef } from "react";
 
 export type TraceStepName =
-  | "cache_lookup"
-  | "plan"
-  | "validate"
-  | "exec"
-  | "summarize"
-  | "confirm_required";
+  "cache_lookup" | "plan" | "validate" | "exec" | "summarize" | "confirm_required";
 
 export type TraceStepRecord = {
   name: TraceStepName;

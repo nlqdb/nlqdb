@@ -141,8 +141,7 @@ type Reply = {
 };
 
 type Message =
-  | { id: string; role: "user"; goal: string }
-  | { id: string; role: "assistant"; reply: Reply };
+  { id: string; role: "user"; goal: string } | { id: string; role: "assistant"; reply: Reply };
 
 const PIPELINE_STEPS: TraceStepName[] = ["cache_lookup", "plan", "validate", "exec", "summarize"];
 

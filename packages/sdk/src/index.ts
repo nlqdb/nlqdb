@@ -174,13 +174,7 @@ export type AskDiff = {
 // gate. Surfaces wire `onTrace` into the live trace UI; SK-SDK-007
 // is the canonical contract for this shape.
 export type TraceStep =
-  | "cache_lookup"
-  | "plan"
-  | "validate"
-  | "exec"
-  | "summarize"
-  | "confirm_required"
-  | "selected_db";
+  "cache_lookup" | "plan" | "validate" | "exec" | "summarize" | "confirm_required" | "selected_db";
 
 // One event from the `askStream()` trace channel; surfaces narrow on `type` to drive the live trace pane.
 export type TraceEvent =
@@ -704,12 +698,7 @@ export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promis
 // one-sentence 400, not at construction — the SDK validates shape, not
 // the evolving provider allowlist it would otherwise have to track.
 export type ByollmProvider =
-  | "openai"
-  | "anthropic"
-  | "google-ai-studio"
-  | "grok"
-  | "openrouter"
-  | (string & {});
+  "openai" | "anthropic" | "google-ai-studio" | "grok" | "openrouter" | (string & {});
 
 // SK-SDK-010 — the caller's own provider key, dispatched at 0% markup
 // per `GLOBAL-026`. Server-side this is the `<provider>:<model>:<key>`
@@ -842,8 +831,7 @@ export type RevokeKeyResult = {
 // (`SK-APIKEYS-002`) — surfaces must copy on the same render or it is
 // gone for good.
 export type MintKeyRequest =
-  | { type: "sk_live"; name?: string }
-  | { type: "sk_mcp"; host: string; device: string };
+  { type: "sk_live"; name?: string } | { type: "sk_mcp"; host: string; device: string };
 
 // Response from `client.mintKey()` — the plaintext `key` is present here exactly once (`SK-APIKEYS-002`).
 export type MintKeyResult = {
@@ -892,8 +880,7 @@ export type ByollmStoredCredential = {
 // "add your key" state — distinct from a thrown error (a `503`
 // `byollm_unavailable` means the deployment can't store keys at all).
 export type ByollmStatusResponse =
-  | { configured: false }
-  | { configured: true; credential: ByollmStoredCredential };
+  { configured: false } | { configured: true; credential: ByollmStoredCredential };
 
 // `setByollm()` echo — provider/model/last4 only; never the key.
 export type ByollmSetResult = {
@@ -986,12 +973,7 @@ export type RevokeGrantResult = {
 // the terminal state, not a running phase). Progress is these names plus the
 // real counters below — never a percentage (`SK-PIVOT-021` / P6).
 export type PackImportPhase =
-  | "inspecting"
-  | "classifying"
-  | "extracting"
-  | "saving"
-  | "verifying"
-  | "complete";
+  "inspecting" | "classifying" | "extracting" | "saving" | "verifying" | "complete";
 
 // Honest per-phase counters. `null` fields are phases not yet reached.
 export type PackImportProgress = {

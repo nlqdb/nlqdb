@@ -757,8 +757,7 @@ function isResolvableDbError(err: unknown): boolean {
 }
 
 type ResolveOutcome =
-  | { kind: "ok"; dbId: string; created: boolean }
-  | { kind: "err"; err: unknown };
+  { kind: "ok"; dbId: string; created: boolean } | { kind: "err"; err: unknown };
 
 async function resolveMemoryDb(
   client: NlqClient,

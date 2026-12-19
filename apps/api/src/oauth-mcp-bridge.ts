@@ -54,8 +54,7 @@ export type BridgeDeps = {
 };
 
 type ParseResult =
-  | { ok: true; body: BridgeRequestBody }
-  | { ok: false; status: 400; error: string };
+  { ok: true; body: BridgeRequestBody } | { ok: false; status: 400; error: string };
 
 export function parseBridgeBody(raw: unknown): ParseResult {
   if (!raw || typeof raw !== "object") return fail("invalid_json");

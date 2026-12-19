@@ -45,8 +45,7 @@ export type PlanSwitchDeps = {
 };
 
 export type PlanSwitchResult =
-  | { status: 200; body: { url: string } }
-  | { status: 500; body: { error: "internal" } };
+  { status: 200; body: { url: string } } | { status: 500; body: { error: "internal" } };
 
 // Marks the portal configuration we manage, so the idempotent list-or-create
 // finds it again instead of minting a new one on every deploy.

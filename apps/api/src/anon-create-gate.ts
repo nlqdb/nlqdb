@@ -26,9 +26,7 @@ import type { AnonRateLimiter } from "./anon-rate-limit.ts";
 import type { verifyTurnstile as verifyTurnstileFn } from "./turnstile.ts";
 
 export type AnonCreateGateDecision =
-  | { kind: "skip" }
-  | { kind: "allow" }
-  | { kind: "challenge_required" };
+  { kind: "skip" } | { kind: "allow" } | { kind: "challenge_required" };
 
 export type AnonCreateGateDeps = {
   limiter: AnonRateLimiter;

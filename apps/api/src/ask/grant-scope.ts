@@ -49,8 +49,7 @@ export type GrantScopeReject =
   | "out_of_scope";
 
 export type GrantScopeResult =
-  | { ok: true; tables: string[] }
-  | { ok: false; reason: GrantScopeReject; detail?: string };
+  { ok: true; tables: string[] } | { ok: false; reason: GrantScopeReject; detail?: string };
 
 // Validate a buyer's SQL against a grant's scope. Returns the referenced
 // tables on success (deduped, encounter order) — the caller uses them for

@@ -15,10 +15,7 @@ export type DispatchLane = "free" | "frontier" | "agentic-frontier";
 // materialise their schemas to SQLite on demand (`loadPersonaBench` /
 // `loadMemoryQuality`).
 export type EvalDataset =
-  | "bird-mini-dev-sqlite"
-  | "spider2-lite-sqlite"
-  | "persona-bench"
-  | "memory-quality";
+  "bird-mini-dev-sqlite" | "spider2-lite-sqlite" | "persona-bench" | "memory-quality";
 
 // SK-QUAL-008 — per-instance metadata from `evaluation_suite/gold/spider2lite_eval.jsonl`
 // drives the multi-CSV column-major comparator. `condition_cols` carries either

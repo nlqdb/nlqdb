@@ -24,10 +24,7 @@ import {
 // stubs. Keeps router tests synchronous and free of HTTP mocks. Stubs
 // can also be a function so tests exercise the CallOpts threading.
 type Stub<R> =
-  | R
-  | ProviderError
-  | Error
-  | ((req: unknown, opts: CallOpts | undefined) => Promise<R>);
+  R | ProviderError | Error | ((req: unknown, opts: CallOpts | undefined) => Promise<R>);
 
 const ROUTE_OK: RouteResponse = {
   kind: "query",

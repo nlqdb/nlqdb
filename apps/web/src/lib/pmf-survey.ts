@@ -9,10 +9,7 @@
 export type PmfSurveyStatus = { answered: boolean; eligible: boolean };
 
 export type SeanEllisResponse =
-  | "very_disappointed"
-  | "somewhat_disappointed"
-  | "not_disappointed"
-  | "na";
+  "very_disappointed" | "somewhat_disappointed" | "not_disappointed" | "na";
 
 // Wording verbatim from founder-playbook §2 / acquisition tracker §4.1.
 export const SEAN_ELLIS_QUESTION = "How would you feel if you could no longer use nlqdb?";
