@@ -13,13 +13,14 @@ when-to-load:
 # Feature: Rate Limit
 
 **One-liner:** Per-key, per-IP rate-limit middleware with X-RateLimit-* headers.
-**Status:** implemented — per-bucket D1 limiter (`/v1/ask`; bucket policy in `apps/api/src/principal.ts::rateLimitBucketKey` per `SK-MCP-009` — sk_* principals key by `rl:${api_keys.id}`, everyone else by `principal.id`), per-IP anon-tier limiter (`apps/api/src/anon-rate-limit.ts` — query bucket on the edge binding, create buckets in KV), per-IP `/api/auth/*` edge limiter (`apps/api/src/auth-rate-limit.ts`, `SK-RL-008`), per-IP `/v1/events/web` edge limiter (`SK-EVENTS-015`), global anon KV cap (`apps/api/src/anon-global-cap.ts`), and `X-RateLimit-*` parity headers. The legacy `/v1/demo/ask` per-IP limiter (formerly `apps/api/src/demo.ts`'s `makeRateLimiter`) was retired with the demo route under SK-WEB-008. Per-account anon-create cap (20/day) lands with adoption.
-**Owners (code):** `apps/api/src/ask/rate-limit.ts`, `apps/api/src/auth-rate-limit.ts`, `apps/api/src/principal.ts` (rateLimitBucketKey), `apps/api/src/anon-rate-limit.ts`, `apps/api/src/anon-global-cap.ts`
+**Status:** implemented — per-bucket D1 limiter (`/v1/ask` and the per-email magic-link cap, `mlt:` keys; `/v1/ask` bucket policy in `apps/api/src/principal.ts::rateLimitBucketKey` per `SK-MCP-009` — sk_* principals key by `rl:${api_keys.id}`, everyone else by `principal.id`), per-IP anon-tier limiter (`apps/api/src/anon-rate-limit.ts` — query bucket on the edge binding, create buckets in KV), per-IP `/api/auth/*` edge limiter (`apps/api/src/auth-rate-limit.ts`, `SK-RL-008`), per-IP `/v1/events/web` edge limiter (`SK-EVENTS-015`), global anon KV cap (`apps/api/src/anon-global-cap.ts`), and `X-RateLimit-*` parity headers. The legacy `/v1/demo/ask` per-IP limiter (formerly `apps/api/src/demo.ts`'s `makeRateLimiter`) was retired with the demo route under SK-WEB-008. Per-account anon-create cap (20/day) lands with adoption.
+**Owners (code):** `apps/api/src/ask/rate-limit.ts`, `apps/api/src/auth/magic-link-throttle.ts`, `apps/api/src/auth-rate-limit.ts`, `apps/api/src/principal.ts` (rateLimitBucketKey), `apps/api/src/anon-rate-limit.ts`, `apps/api/src/anon-global-cap.ts`
 **Cross-refs:** docs/architecture.md §6 (free-tier rate-limit guarantees) · docs/architecture.md §3.5 (`pk_live_*` origin-pinned) · docs/architecture.md §3.6.8 (rate limits on create) · docs/phase-plan.md (per-IP + per-account "Day 1") · docs/phase-plan.md / §11.5 (free-tier abuse) · docs/performance.md §2.1 stage 3 / §2.2 stage 3 (KV-read budget — 5 ms p50 / 15 ms p99) · §3.1 (`nlqdb.ratelimit.check` span) · §4 Slice 6
 
 ## Touchpoints — read this feature before editing
 
-- `apps/api/src/ask/rate-limit.ts` (per-bucket D1 limiter for `/v1/ask`)
+- `apps/api/src/ask/rate-limit.ts` (per-bucket D1 limiter for `/v1/ask` + the per-email magic-link cap)
+- `apps/api/src/auth/magic-link-throttle.ts` (per-email magic-link cap, 3 / 10 min, on the D1 limiter)
 - `apps/api/src/principal.ts::rateLimitBucketKey` (bucket-policy author: sk_* → `rl:${api_keys.id}`, others → `principal.id`)
 - `apps/api/src/anon-rate-limit.ts` (per-IP KV limiter for the anon `/v1/ask` path)
 - `apps/api/src/anon-global-cap.ts` (global anon KV cap, summed across all anon traffic)
@@ -46,7 +47,7 @@ when-to-load:
 
 ### SK-RL-002 — D1 limiter: atomic UPSERT-with-RETURNING; over-limit requests still increment
 
-- **Decision:** The `/v1/ask` limiter uses a single SQL statement: `INSERT INTO rate_limit_buckets (bucket_key, window_start, count) VALUES (?, ?, 1) ON CONFLICT(bucket_key, window_start) DO UPDATE SET count = count + 1 RETURNING count`. The returned post-increment count gates allow/deny. **Over-limit requests still increment** the counter — N+1 → N+2, both deny. (The column was named `user_id` pre-`SK-MCP-009` slice 3c; migration 0014 renames it to match the per-bucket semantics — see `SK-MCP-009`.)
+- **Decision:** The D1 limiter (`/v1/ask`, the per-email magic-link cap) uses a single SQL statement: `INSERT INTO rate_limit_buckets (bucket_key, window_start, count) VALUES (?, ?, 1) ON CONFLICT(bucket_key, window_start) DO UPDATE SET count = count + 1 RETURNING count`. The returned post-increment count gates allow/deny. **Over-limit requests still increment** the counter — N+1 → N+2, both deny. (The column was named `user_id` pre-`SK-MCP-009` slice 3c; migration 0014 renames it to match the per-bucket semantics — see `SK-MCP-009`.)
 - **Core value:** Bullet-proof, Fast, Simple
 - **Why:** The two-statement read-then-write pattern races: two concurrent over-limit requests both read N, both write N+1, both think they're the first hit over. The atomic UPSERT closes this. Continuing to increment over-limit is harmless (the second over-limit hit just bumps the count), and it avoids a conditional UPDATE that would require a second SELECT to read state — adding latency to the most common deny path.
 - **Consequence in code:** The limiter MUST stay a single SQL round-trip — no separate SELECT for "current state". The fixed-window boundary is computed as `Math.floor(Date.now() / 1000 / windowSeconds) * windowSeconds`; bucket roll-over is implicit (a new `window_start` value yields a new row). Stale rows are not actively swept today; D1's free-tier row count gives plenty of head-room for a Phase-0 launch.

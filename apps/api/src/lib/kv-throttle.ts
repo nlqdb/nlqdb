@@ -28,7 +28,7 @@
 const KV_MIN_TTL_SECONDS = 60;
 
 export type ThrottleConfig = {
-  // Key prefix in KV (e.g. "wl:rate:", "mlt:"). Keep distinct per
+  // Key prefix in KV (e.g. "wl-surf:rate:", "pk:pre:"). Keep distinct per
   // limiter so two unrelated limiters don't share a counter.
   prefix: string;
   // Hits permitted per `windowSeconds` before consume returns false.
