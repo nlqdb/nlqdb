@@ -73,8 +73,8 @@ const sendEmail = makeEmailSender({
 // Per-email send throttle. The edge limiter (`authRateLimit`, SK-RL-008)
 // is per-IP only — one IP can still spray many target inboxes. The
 // throttle closes that loophole: 3 sends / 10 min per email address (hashed
-// in the KV key for privacy).
-const magicLinkThrottle = makeMagicLinkThrottle(env.KV, { max: 3, windowSeconds: 600 });
+// in the D1 bucket key for privacy).
+const magicLinkThrottle = makeMagicLinkThrottle(env.DB, { max: 3, windowSeconds: 600 });
 
 // Lets the `/api/auth/*` catch-all thread its request `waitUntil` into Better
 // Auth's `databaseHooks`, which are otherwise awaited inline before the signup

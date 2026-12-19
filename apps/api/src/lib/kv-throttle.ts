@@ -1,9 +1,8 @@
 // Per-key fixed-window throttle backed by Cloudflare KV.
 //
-// Used by every defensive limiter that doesn't go through Better Auth's
-// rate-limit plumbing — magic-link send (per-email), wishlist clicks
-// (per-IP), and any future low-traffic endpoint that needs a counter
-// without wiring a Durable Object.
+// Used by low-traffic defensive per-IP limiters (wishlist clicks, events,
+// pack preflight). Anything that needs an exact cap counts on D1's atomic
+// upsert instead (`ask/rate-limit.ts`, e.g. the per-email magic-link cap).
 //
 // Semantics — fixed-window with renewing TTL:
 // The counter increments per consume; the KV `expirationTtl` is
@@ -23,10 +22,8 @@
 // "N" can be on the order of CF colos under a coordinated burst
 // (roughly tens, not hundreds in practice). The breach for a
 // 3-per-window limiter under colo-spread abuse is therefore closer
-// to 3×colo-count than 3×2. For low-traffic defensive limiters
-// (wishlist clicks, magic-link send) that's still well below an
-// abuse-relevant threshold; for anything where exact-count matters,
-// use a Durable Object.
+// to 3×colo-count than 3×2 — and even one isolate's concurrent burst
+// reads the same count (run 352: ~23 magic links past a cap of 3).
 
 const KV_MIN_TTL_SECONDS = 60;
 
