@@ -78,8 +78,7 @@ function isRepoName(name: string | undefined): name is string {
 export type SourceFailure = "source_private" | "rate_limited" | "source_error";
 
 export type PinResult =
-  | { ok: true; commit: string; branch: string }
-  | { ok: false; reason: SourceFailure };
+  { ok: true; commit: string; branch: string } | { ok: false; reason: SourceFailure };
 
 /**
  * Resolve the default branch (or the caller's ref) to an immutable commit
@@ -157,8 +156,7 @@ export type ArchiveEntry = {
 export type ArchiveFailure = SourceFailure | "source_too_large";
 
 export type ArchiveResult =
-  | { ok: true; entries: ArchiveEntry[] }
-  | { ok: false; reason: ArchiveFailure };
+  { ok: true; entries: ArchiveEntry[] } | { ok: false; reason: ArchiveFailure };
 
 /**
  * Download and expand the pinned commit's `tar.gz`. Text entries under

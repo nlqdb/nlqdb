@@ -78,10 +78,7 @@ export type DdlValidationResult =
     };
 
 export type DdlValidationFailureReason =
-  | "parse_failed"
-  | "destructive_verb"
-  | "system_schema_ref"
-  | "side_effect_function";
+  "parse_failed" | "destructive_verb" | "system_schema_ref" | "side_effect_function";
 
 const SIDE_EFFECT_FUNCTIONS = new Set([
   "pg_sleep",

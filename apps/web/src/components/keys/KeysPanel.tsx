@@ -23,9 +23,7 @@ interface KeysPanelProps {
 }
 
 type LoadState =
-  | { kind: "loading" }
-  | { kind: "ready"; keys: KeyRecord[] }
-  | { kind: "error"; message: string };
+  { kind: "loading" } | { kind: "ready"; keys: KeyRecord[] } | { kind: "error"; message: string };
 
 export default function KeysPanel(props: KeysPanelProps) {
   // SK-WEB-001 — every island ships behind ErrorBoundary so a render throw produces a visible fallback.

@@ -72,8 +72,7 @@ export function premiumConfigured(env: PremiumEnv): boolean {
 }
 
 export type PremiumEligibility =
-  | { eligible: false }
-  | { eligible: true; tier: PremiumTier; periodStart: number };
+  { eligible: false } | { eligible: true; tier: PremiumTier; periodStart: number };
 
 // A request is premium-eligible when the lane is configured live, the caller is
 // on a paid tier IN GOOD STANDING (`status === "active"`), and their

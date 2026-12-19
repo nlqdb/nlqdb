@@ -23,8 +23,7 @@ export type PortalDeps = {
 };
 
 export type PortalResult =
-  | { status: 200; body: { url: string } }
-  | { status: 500; body: { error: "internal" } };
+  { status: 200; body: { url: string } } | { status: 500; body: { error: "internal" } };
 
 export async function createPortalSession(
   deps: PortalDeps,

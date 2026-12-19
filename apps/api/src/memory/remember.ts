@@ -112,8 +112,7 @@ export type RememberResult = {
 export type RememberError = AskError | { code: "wrong_preset" };
 
 export type RememberOutcome =
-  | { ok: true; result: RememberResult }
-  | { ok: false; error: RememberError };
+  { ok: true; result: RememberResult } | { ok: false; error: RememberError };
 
 export type RememberDeps = {
   resolveDb: (id: string, tenantId: string) => Promise<DbRecord | null>;

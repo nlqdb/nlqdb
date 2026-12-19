@@ -249,8 +249,7 @@ function buildSignal(callerSignal: AbortSignal | undefined, timeoutMs: number): 
 }
 
 type AttemptResult<Res> =
-  | { ok: true; value: Res }
-  | { ok: false; reason: FailoverReason; error: unknown };
+  { ok: true; value: Res } | { ok: false; reason: FailoverReason; error: unknown };
 
 export function createLLMRouter(opts: LLMRouterOptions): LLMRouter {
   const byName = new Map<ProviderName, Provider>();

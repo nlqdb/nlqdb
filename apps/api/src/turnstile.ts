@@ -16,8 +16,7 @@
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
 export type TurnstileVerifyResult =
-  | { ok: true }
-  | { ok: false; reason: "unconfigured" | "verify_failed" | "invalid" };
+  { ok: true } | { ok: false; reason: "unconfigured" | "verify_failed" | "invalid" };
 
 export interface TurnstileDeps {
   fetch?: typeof fetch;

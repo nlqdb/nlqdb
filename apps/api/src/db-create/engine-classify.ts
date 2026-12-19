@@ -9,10 +9,7 @@ export const ENGINE_CLASSIFY_CONFIDENCE_FLOOR = 0.6;
 export const DEFAULT_ENGINE: Engine = "postgres";
 
 export type EngineFallbackReason =
-  | "deferred"
-  | "below_floor"
-  | "provider_failed"
-  | "unknown_string";
+  "deferred" | "below_floor" | "provider_failed" | "unknown_string";
 
 export type EngineClassifyDeps = {
   llm: LLMRouter;

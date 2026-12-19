@@ -43,8 +43,7 @@ export type TinybirdHttpClient = (
 ) => Promise<TinybirdResponse>;
 
 export type TinybirdRequest =
-  | { kind: "pipe"; name: string; params: Record<string, unknown> }
-  | { kind: "sql"; text: string };
+  { kind: "pipe"; name: string; params: Record<string, unknown> } | { kind: "sql"; text: string };
 
 // Subset of the Tinybird Pipe / Query API JSON response we consume.
 // `meta` is the column schema, `data` is the row array, `statistics` is

@@ -47,8 +47,7 @@ export type ValidatedByoConnection =
   | { engine: "clickhouse"; parsed: ParsedClickhouseUrl };
 
 export type ValidateByoConnectionResult =
-  | { ok: true; connection: ValidatedByoConnection }
-  | { ok: false; message: string };
+  { ok: true; connection: ValidatedByoConnection } | { ok: false; message: string };
 
 // Validate a BYO connection URL end to end: parse the shape, then guard the
 // host (resolving + re-guarding a DNS name via `resolve`). Returns the

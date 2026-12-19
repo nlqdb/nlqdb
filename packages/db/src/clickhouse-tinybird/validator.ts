@@ -47,8 +47,7 @@ export type AllowlistConfig = {
 export type ValidatorInput = { kind: "pipe"; name: string } | { kind: "sql"; text: string };
 
 export type ValidationResult =
-  | { ok: true }
-  | { ok: false; reason: ClickHouseRejectReason; matched?: string };
+  { ok: true } | { ok: false; reason: ClickHouseRejectReason; matched?: string };
 
 export type ClickHouseRejectReason =
   | "empty"

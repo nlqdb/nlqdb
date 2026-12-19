@@ -57,8 +57,7 @@ export type ByollmStatus = {
 // What `GET` returns when nothing is stored — distinct from an error so the
 // surface renders an empty "add your key" state, not a failure.
 export type LoadStatusResult =
-  | { ok: true; status: ByollmStatus | null }
-  | { ok: false; reason: "kek_unconfigured" };
+  { ok: true; status: ByollmStatus | null } | { ok: false; reason: "kek_unconfigured" };
 
 type Env = { BYO_SECRET_KEK?: string };
 

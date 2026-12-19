@@ -46,8 +46,7 @@
 // re-guard; a literal IP that passes is `false` (nothing left to resolve), so
 // the same function guards both the pre-flight host and each resolved address.
 export type EgressGuardResult =
-  | { ok: true; needsDnsRecheck: boolean }
-  | { ok: false; message: string };
+  { ok: true; needsDnsRecheck: boolean } | { ok: false; message: string };
 
 const NEXT_ACTION = "point the connection at a publicly reachable host.";
 

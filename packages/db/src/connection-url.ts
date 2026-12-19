@@ -34,8 +34,7 @@ export type ParsedConnectionUrl = {
 };
 
 export type ParseConnectionUrlResult =
-  | { ok: true; parsed: ParsedConnectionUrl }
-  | { ok: false; message: string };
+  { ok: true; parsed: ParsedConnectionUrl } | { ok: false; message: string };
 
 // Parse + validate a Postgres connection URL. Pure + I/O-free. Accepts the
 // standard `postgres://` / `postgresql://` libpq URI (a superset stays
