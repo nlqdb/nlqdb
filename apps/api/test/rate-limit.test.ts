@@ -34,6 +34,16 @@ describe("makeRateLimiter (D1)", () => {
     expect(denied.count).toBeGreaterThan(2);
   });
 
+  it("release gives back one hit and never goes below zero", async () => {
+    const limiter = makeRateLimiter(env.DB, { limit: 1, windowSeconds: 600 });
+    await limiter.release("mlt:r"); // no row yet — a no-op, not an error
+    expect((await limiter.check("mlt:r")).allowed).toBe(true);
+    await limiter.release("mlt:r");
+    await limiter.release("mlt:r");
+    expect(await limiter.check("mlt:r")).toMatchObject({ allowed: true, count: 1 });
+    expect((await limiter.check("mlt:r")).allowed).toBe(false);
+  });
+
   it("isolates buckets by key", async () => {
     const limiter = makeRateLimiter(env.DB, { limit: 1, windowSeconds: 60 });
     expect((await limiter.check("u_a")).allowed).toBe(true);

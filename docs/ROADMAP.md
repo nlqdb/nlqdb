@@ -11,8 +11,7 @@ are defined in `GLOBAL-043` item 9.
 ## 0 — Fix-first
 
 Agent-found defects on kept surfaces. Number: the scorecard row each names.
-
-- [ ] Magic-link per-email throttle holds under a burst — run 352: on 12-17 one scanner's two ~2 s bursts sent ~23 magic links to one address (37 × 200 less 14 throttle blocks; 32 more refused by Resend) past the 3 / 10 min cap, because `lib/kv-throttle.ts` reads then writes KV. Number: sends to one address in a burst (≈ 23 → ≤ 3). Fix shape: a race-free counter (the per-IP edge binding's pattern keyed by email hash, or a Durable Object — check the free tier first)
+None open.
 
 ## 1b — Real-traffic proof
 

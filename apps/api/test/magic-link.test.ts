@@ -131,6 +131,26 @@ describe("magic-link lifecycle", () => {
     expect(other.status).toBe(200);
   });
 
+  it("per-email throttle holds under a concurrent burst: 10 sends to one address deliver 3", async () => {
+    // Run 352: a scanner's ~2 s bursts sent ~23 links to one address past
+    // the 3 / 10 min cap, because a read-then-write counter lets every
+    // concurrent request read the same count. No `cf-connecting-ip`, so the
+    // per-IP edge limiter passes through and only the per-email cap counts.
+    const email = `t-burst-${crypto.randomUUID()}@example.com`;
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        SELF.fetch(`${ORIGIN}/api/auth/sign-in/magic-link`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ email, callbackURL: `${ORIGIN}/app` }),
+        }),
+      ),
+    );
+    for (const res of responses) expect(res.status).toBe(200);
+    const sends = logs.filter((l) => l.includes("[email:dev-stub]") && l.includes(email));
+    expect(sends).toHaveLength(3);
+  });
+
   it("a previously-redeemed token cannot mint a second session (single-use)", async () => {
     const email = `t-${crypto.randomUUID()}@example.com`;
     await SELF.fetch(`${ORIGIN}/api/auth/sign-in/magic-link`, {

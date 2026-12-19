@@ -1,12 +1,14 @@
-// Per-email magic-link send throttle. Closes the gap left by Better
-// Auth's per-IP rate limit: one attacker, many target inboxes.
+// Per-email magic-link send throttle. Closes the gap left by the per-IP
+// edge limiter (SK-RL-008): one attacker, many target inboxes.
 //
-// Counter keyed by SHA-256(email lowercased) so plaintext addresses
-// never reach KV. Storage + race semantics are inherited from
-// `makeKvThrottle` — see `lib/kv-throttle.ts` for the fail-open and
-// TOCTOU notes.
+// Counted on D1's atomic UPSERT-with-RETURNING (`ask/rate-limit.ts`), not
+// KV: KV's read-then-write let every request of a concurrent burst read the
+// same count, so a scanner sent ~23 links to one address past the cap
+// (run 352). Keyed by SHA-256(email lowercased) so plaintext addresses never
+// reach storage. A D1 error fails open — the per-IP limiter still applies.
 
-import { makeKvThrottle, type Throttle } from "../lib/kv-throttle.ts";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { makeRateLimiter } from "../ask/rate-limit.ts";
 
 export type MagicLinkThrottleConfig = {
   max: number;
@@ -18,18 +20,38 @@ export type MagicLinkThrottle = {
   rollback(emailHash: string): Promise<void>;
 };
 
+const PREFIX = "mlt:";
+
 export function makeMagicLinkThrottle(
-  kv: KVNamespace,
+  db: D1Database,
   config: MagicLinkThrottleConfig,
 ): MagicLinkThrottle {
-  const throttle: Throttle = makeKvThrottle(kv, {
-    prefix: "mlt:",
-    max: config.max,
-    windowSeconds: config.windowSeconds,
-  });
+  const limiter = makeRateLimiter(db, { limit: config.max, windowSeconds: config.windowSeconds });
   return {
-    tryConsume: (emailHash) => throttle.tryConsume(emailHash),
-    rollback: (emailHash) => throttle.rollback(emailHash),
+    tryConsume: (emailHash) =>
+      trace.getTracer("@nlqdb/api").startActiveSpan("nlqdb.ratelimit.check", async (span) => {
+        try {
+          return (await limiter.check(`${PREFIX}${emailHash}`)).allowed;
+        } catch (err) {
+          span.recordException(err as Error);
+          span.setStatus({ code: SpanStatusCode.ERROR });
+          return true;
+        } finally {
+          span.end();
+        }
+      }),
+    rollback: (emailHash) =>
+      trace.getTracer("@nlqdb/api").startActiveSpan("nlqdb.ratelimit.release", async (span) => {
+        try {
+          await limiter.release(`${PREFIX}${emailHash}`);
+        } catch (err) {
+          // Best-effort: worst case the user spends one slot they shouldn't.
+          span.recordException(err as Error);
+          span.setStatus({ code: SpanStatusCode.ERROR });
+        } finally {
+          span.end();
+        }
+      }),
   };
 }
 

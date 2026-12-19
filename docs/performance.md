@@ -135,7 +135,8 @@ Canonical names. Every slice MUST use these — no one-off variants.
 | :---------------------------- | :--------------------------------------------- |
 | `http.server.request` | Outermost — already standard OTel. |
 | `nlqdb.auth.verify` | Internal JWT HMAC verify. |
-| `nlqdb.ratelimit.check` | D1 UPSERT for the per-principal rate-limit window. `SK-MCP-009` keys buckets via `principal.ts::rateLimitBucketKey` — sk_live/sk_mcp get one bucket per `api_keys.id`; session/anon/pk_live key by `principal.id`. |
+| `nlqdb.ratelimit.check` | D1 UPSERT for the per-principal rate-limit window (also the per-email magic-link cap, `mlt:<sha256(email)>` buckets, `SK-RL-008`). `SK-MCP-009` keys buckets via `principal.ts::rateLimitBucketKey` — sk_live/sk_mcp get one bucket per `api_keys.id`; session/anon/pk_live key by `principal.id`. |
+| `nlqdb.ratelimit.release` | D1 decrement giving back one hit of the current window (`ask/rate-limit.ts` `release`) — the per-email magic-link cap's rollback when the send fails (`SK-RL-008`). |
 | `nlqdb.ask` | Top-level wrapper for `/v1/ask` request. |
 | `nlqdb.insert` | `/v1/insert` (SK-SCHEMA-012): `nlqdb.insert.{outcome,widened,rows}`; one `db.query` (column read) + one `db.transaction` (`nlqdb.db.transaction.kind=widen`), never an `llm.*` child. A class-22 refusal adds one probe `db.query` (`nlqdb.insert.rows_refused`) and one retry `db.transaction`. |
 | `nlqdb.cache.plan.lookup` | KV read for cached plan (label `hit=true/false`). |
