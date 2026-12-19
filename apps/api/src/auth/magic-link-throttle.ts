@@ -7,7 +7,7 @@
 // (run 352). Keyed by SHA-256(email lowercased) so plaintext addresses never
 // reach storage. A D1 error fails open — the per-IP limiter still applies.
 
-import { trace } from "@opentelemetry/api";
+import { SpanStatusCode, trace } from "@opentelemetry/api";
 import { makeRateLimiter } from "../ask/rate-limit.ts";
 
 export type MagicLinkThrottleConfig = {
@@ -34,6 +34,7 @@ export function makeMagicLinkThrottle(
           return (await limiter.check(`${PREFIX}${emailHash}`)).allowed;
         } catch (err) {
           span.recordException(err as Error);
+          span.setStatus({ code: SpanStatusCode.ERROR });
           return true;
         } finally {
           span.end();
@@ -46,6 +47,7 @@ export function makeMagicLinkThrottle(
         } catch (err) {
           // Best-effort: worst case the user spends one slot they shouldn't.
           span.recordException(err as Error);
+          span.setStatus({ code: SpanStatusCode.ERROR });
         } finally {
           span.end();
         }
