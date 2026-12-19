@@ -7,6 +7,7 @@
 // (run 352). Keyed by SHA-256(email lowercased) so plaintext addresses never
 // reach storage. A D1 error fails open — the per-IP limiter still applies.
 
+import { trace } from "@opentelemetry/api";
 import { makeRateLimiter } from "../ask/rate-limit.ts";
 
 export type MagicLinkThrottleConfig = {
@@ -27,20 +28,28 @@ export function makeMagicLinkThrottle(
 ): MagicLinkThrottle {
   const limiter = makeRateLimiter(db, { limit: config.max, windowSeconds: config.windowSeconds });
   return {
-    async tryConsume(emailHash) {
-      try {
-        return (await limiter.check(`${PREFIX}${emailHash}`)).allowed;
-      } catch {
-        return true;
-      }
-    },
-    async rollback(emailHash) {
-      try {
-        await limiter.release(`${PREFIX}${emailHash}`);
-      } catch {
-        // Best-effort: worst case the user spends one slot they shouldn't.
-      }
-    },
+    tryConsume: (emailHash) =>
+      trace.getTracer("@nlqdb/api").startActiveSpan("nlqdb.ratelimit.check", async (span) => {
+        try {
+          return (await limiter.check(`${PREFIX}${emailHash}`)).allowed;
+        } catch (err) {
+          span.recordException(err as Error);
+          return true;
+        } finally {
+          span.end();
+        }
+      }),
+    rollback: (emailHash) =>
+      trace.getTracer("@nlqdb/api").startActiveSpan("nlqdb.ratelimit.release", async (span) => {
+        try {
+          await limiter.release(`${PREFIX}${emailHash}`);
+        } catch (err) {
+          // Best-effort: worst case the user spends one slot they shouldn't.
+          span.recordException(err as Error);
+        } finally {
+          span.end();
+        }
+      }),
   };
 }
 
