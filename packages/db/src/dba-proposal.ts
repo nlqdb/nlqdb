@@ -4,7 +4,8 @@
 // (later item-1a slices) consume it without knowing which observer made it.
 // `kind` is the discriminant of one union (`SK-MIGRATE-003`); adding a kind is
 // a union member, a compiler arm and an inverse — nothing else.
-// `createIndexProposal` renders Postgres DDL, `createD1IndexProposal` SQLite's.
+// `createIndexProposal` renders Postgres DDL, `createD1IndexProposal` SQLite's;
+// `dropIndexProposal` is Postgres only until D1 reads index use.
 
 import { quoteIdent } from "./render-byo-postgres.ts";
 
@@ -26,7 +27,7 @@ export type CreateIndexProposal = {
   evidence: {
     rowEstimate: number;
     tableBytes: number;
-    workload?: { fingerprint: string; calls: number; meanMs: number; p95EstimateMs: number };
+    workload?: WorkloadEvidence;
     d1Workload?: {
       query: string;
       calls: number;
@@ -37,6 +38,43 @@ export type CreateIndexProposal = {
   };
 };
 
+// One fingerprint as an observe window saw it: what a proposal speeds up
+// (`create_index`), or what its verify re-reads (`drop_index`).
+export type WorkloadEvidence = {
+  fingerprint: string;
+  calls: number;
+  meanMs: number;
+  p95EstimateMs: number;
+};
+
+// Playbook kind 1 (`GLOBAL-043` item 8): an index no query used over a whole
+// observe window. Dropping it saves its upkeep on every write and its disk;
+// verify re-reads the table's fingerprints from the window it was proposed in
+// — the writes are the gain, a read more than 10 % slower reverts. `columns`
+// are its key columns, for the card; `index` its own name, not nlqdb's.
+export type DropIndexProposal = {
+  kind: "drop_index";
+  tier: 1;
+  schema: string;
+  table: string;
+  index: string;
+  columns: string[];
+  ddl: string;
+  inverse: string;
+  reason: string;
+  evidence: {
+    rowEstimate: number;
+    tableBytes: number;
+    indexBytes: number;
+    // The table's fingerprints in the window: reads guard, writes gain.
+    reads: WorkloadEvidence[];
+    writes: WorkloadEvidence[];
+  };
+};
+
+// The ledger's union. `drop_index` joins it with its job wiring (the
+// `dba_observe` / `dba_verify` jobs and the verbs' DDL check); until then it is
+// observed, applied and verified by direct call only.
 export type Proposal = CreateIndexProposal;
 
 // Postgres index names share one namespace per schema and truncate past 63
@@ -99,5 +137,25 @@ export function createD1IndexProposal(
     schema: "main",
     ddl: `CREATE INDEX IF NOT EXISTS ${quoteIdent(name)} ON ${quoteIdent(p.table)} (${cols})`,
     inverse: `DROP INDEX IF EXISTS ${quoteIdent(name)}`,
+  };
+}
+
+// The inverse is the index's own definition (`pg_get_indexdef`) built
+// `CONCURRENTLY`, so a revert restores exactly what was dropped — partial
+// predicate, access method and `INCLUDE` columns too. Unique indexes are never
+// proposed, so the definition always starts `CREATE INDEX `. No `IF EXISTS`
+// on the drop: an index gone before the apply fails loud rather than record a
+// drop whose revert would build an index the app itself had removed.
+export function dropIndexProposal(
+  p: Omit<DropIndexProposal, "kind" | "tier" | "ddl" | "inverse"> & { indexDef: string },
+): DropIndexProposal {
+  const { indexDef, ...rest } = p;
+  if (!indexDef.startsWith("CREATE INDEX ")) throw new Error(`not a plain index: ${p.index}`);
+  return {
+    kind: "drop_index",
+    tier: 1,
+    ...rest,
+    ddl: `DROP INDEX CONCURRENTLY ${quoteIdent(p.schema)}.${quoteIdent(p.index)}`,
+    inverse: indexDef.replace(/^CREATE INDEX /, "CREATE INDEX CONCURRENTLY "),
   };
 }
