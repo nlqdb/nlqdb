@@ -17,8 +17,8 @@
 // ones (a failed `CONCURRENTLY` build is Tier 0's to clear), partitions'
 // indexes (dropped only with their parent's), and a clustered index or one in
 // its own tablespace (`pg_get_indexdef` restores neither, so the revert
-// wouldn't be exact). Nor is an index on a table no fingerprint of the window
-// named: verify could measure neither a gain nor a regression.
+// wouldn't be exact). Nor is an index on a table no app read or write of the
+// window named: verify could measure neither a gain nor a regression.
 
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
 import { namedRelations } from "./dba-observe-postgres-workload.ts";
@@ -83,6 +83,12 @@ export function snapshotIndexScans(
 // many per side, the heaviest stay — a bound on the ledger row.
 const MAX_EVIDENCE = 20;
 const WRITE = /^\s*(?:INSERT|UPDATE|DELETE|MERGE)\b/i;
+// Utility statements (`ANALYZE t`, `VACUUM t`, `COPY t`, another index build)
+// name the table without reading it through an index, and catalog reads —
+// nlqdb's own snapshots among them — name it only as a column or alias: their
+// run-to-run jitter would revert a drop that changed nothing.
+const READ = /^\s*(?:SELECT|WITH|TABLE|VALUES)\b/i;
+const CATALOG = /\bpg_(?:catalog|stat_statements)\b/i;
 
 const evidence = (w: FingerprintWindow): WorkloadEvidence => ({
   fingerprint: w.fingerprint,
@@ -108,10 +114,12 @@ export function observeUnusedIndexes(
     span.setAttribute("nlqdb.dba.unused", unused.length);
     const proposals = unused.flatMap((r) => {
       const table = String(r["table_name"]);
-      const onTable = window.filter((w) => namedRelations(w.query).includes(table));
-      if (onTable.length === 0) return [];
+      const onTable = window.filter(
+        (w) => !CATALOG.test(w.query) && namedRelations(w.query).includes(table),
+      );
       const writes = onTable.filter((w) => WRITE.test(w.query));
-      const reads = onTable.filter((w) => !WRITE.test(w.query));
+      const reads = onTable.filter((w) => READ.test(w.query));
+      if (writes.length + reads.length === 0) return [];
       const index = String(r["index_name"]);
       const columns = JSON.parse(String(r["columns"])) as string[];
       const writeCalls = writes.reduce((n, w) => n + w.calls, 0);
