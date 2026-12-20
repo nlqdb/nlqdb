@@ -141,7 +141,7 @@ table + the header lines, no changelog):
   (when `GSC_SERVICE_ACCOUNT_JSON` is set) and `bun scripts/ahrefs-dr.ts`
   (DR4), against the lane goal; row #21's channels with their yield.
 - **Ops:** nlqdb-api 5xx rate and wall-time p50/p95, and the shared
-  account's D1 rows-read and Workers KV ops headroom (all `bun scripts/cf-quota.ts`);
+  account's D1 rows-read and Workers KV ops headroom (all `bun scripts/cf-quota.ts`; its 7 UTC days only, older days drop out);
   $ spend (expect ~0).
 - **E2E (manual suites, not in CI):** `e2e-sdk`, `e2e-mcp`, `e2e-examples`,
   `e2e-opencheck`. Per suite: `pass` = latest completed run succeeded;

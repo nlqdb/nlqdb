@@ -71,6 +71,18 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   p95 est. over 4,627 calls; (b) **fail** — evidence kept, nothing deleted.
   Reply in chat; the agent records it in [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
 
+## Confirm the playbook starts before the spike call
+
+- **Type:** decision · ⏱ ~1 min · since 2026-12-20
+- **Done so far:** 9 of the week's 13 runs were nulls that read `ROADMAP.md`
+  § 3 (playbook kinds) as gated on the spike; `GLOBAL-043` item 10 gates only
+  deletion. `/weekly` 2026-12-20 un-gated § 3 and set kind 1 (unused-index
+  drops, synthetic DB first) as the focus — reversible, nothing deleted.
+- **Ask:** recommended (a) — engine idle, waits on spike · KPI B path for
+  rateme12 · work wasted if spike fails · keep nulling. Options: (a) keep
+  building kinds now; (b) gate § 3 on the pass (one-line revert). Reply in
+  chat.
+
 ## Attach the shared account's other D1 apps as dogfood workloads
 
 - **Type:** decision · ⏱ ~2 min · since 2026-11-24
