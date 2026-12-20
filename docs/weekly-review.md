@@ -1,7 +1,7 @@
 # Weekly review — 2026-12-20
 
 Current-state audit of `/daily` (≤ 4 KB, overwritten weekly). Window
-12-13 → 12-19: runs 342–354 (#1356, #1357–#1366, #1370, open #1371), the
+12-13 → 12-19: runs 342–354 (#1356, #1357–#1366, #1370, #1371), the
 founder's #1367 and bot bumps #1368–#1369. Focus set: **playbook kind 1 —
 unused-index drops kept on a synthetic DB, 0 → 1.**
 
@@ -47,7 +47,7 @@ Null PRs remain scorecard-only, but their reads found the week's real
 levers (run 351 → 352 → 353; run 354 the D1 breach), so they stay. Rows
 14a / 14b list every day since 11-12 — a changelog in a current-state
 file, flagged four weeks. Fix: `daily.md` step 1 now keeps the ops rows to
-`cf-quota.ts`'s 7 days; the next run trims them (#1371 holds the file).
+`cf-quota.ts`'s 7 days; the next run trims them.
 
 ## Dark metrics (check 4)
 

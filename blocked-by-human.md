@@ -34,7 +34,8 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   project's D1, `successful`, read 8.39 M rows (0.96 M on 11-23); the
   account closed at 10.32 M = 206 % and nlqdb's D1 refused reads (7500)
   until 00:00 UTC. **12-04 it did again:** 5.24 M = 105 % by 20:50 UTC,
-  `successful` 3.32 M of it.
+  `successful` 3.32 M of it. **12-19 again:** 5.76 M = 115 % by
+  20:35 UTC, `successful` 2.67 M of it.
 - **Ask:** recommended (a) — shared cap, two hogs · nlqdb isolated for good
   · none, all stay free · fix their queries instead. Options: (a) move
   `swiss-prices-comparison` and `successful` to their own free Cloudflare
