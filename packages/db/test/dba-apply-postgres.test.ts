@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   applyProposal,
   createIndexProposal,
+  dropIndexProposal,
   type FingerprintWindow,
   judgeApplied,
+  judgeDropped,
   verifyApplied,
 } from "../src/index.ts";
 import type { PostgresQueryFn } from "../src/postgres.ts";
@@ -24,10 +26,10 @@ const proposal = (p95EstimateMs?: number) =>
     },
   });
 
-const window = (fingerprint: string, p95EstimateMs: number): FingerprintWindow => ({
+const window = (fingerprint: string, p95EstimateMs: number, calls = 10): FingerprintWindow => ({
   fingerprint,
   query: "SELECT 1",
-  calls: 10,
+  calls,
   totalMs: 10,
   meanMs: 1,
   p95EstimateMs,
@@ -86,6 +88,80 @@ describe("applyProposal", () => {
     const p = proposal(2);
     const { ran, query } = recorder(Object.assign(new Error("exists"), { code: "42P07" }));
     await expect(applyProposal(query, p)).rejects.toThrow("exists");
+    expect(ran).toEqual([p.ddl]);
+  });
+});
+
+const seen = (fingerprint: string, p95EstimateMs: number) => ({
+  fingerprint,
+  calls: 10,
+  meanMs: 1,
+  p95EstimateMs,
+});
+
+const drop = (reads: ReturnType<typeof seen>[], writes: ReturnType<typeof seen>[]) =>
+  dropIndexProposal({
+    schema: "app",
+    table: "posts",
+    index: "posts_region_idx",
+    columns: ["region"],
+    indexDef:
+      "CREATE INDEX posts_region_idx ON app.posts USING btree (region) WHERE (region <> ''::text)",
+    reason: "test",
+    evidence: { rowEstimate: 1000, tableBytes: 8192, indexBytes: 4096, reads, writes },
+  });
+
+describe("dropIndexProposal", () => {
+  it("drops the app's own index by name and rebuilds its exact definition concurrently", () => {
+    const p = drop([], []);
+    expect(p.ddl).toBe('DROP INDEX CONCURRENTLY "app"."posts_region_idx"');
+    expect(p.inverse).toBe(
+      "CREATE INDEX CONCURRENTLY posts_region_idx ON app.posts USING btree (region) WHERE (region <> ''::text)",
+    );
+  });
+
+  it("refuses a definition it can't rebuild as a plain index", () => {
+    expect(() =>
+      dropIndexProposal({
+        ...drop([], []),
+        indexDef: "CREATE UNIQUE INDEX u ON app.posts USING btree (id)",
+      }),
+    ).toThrow("not a plain index");
+  });
+});
+
+describe("judgeDropped", () => {
+  it("keeps on the heaviest rerun write, reads held within 10 %", () => {
+    const p = drop([seen("r", 2)], [seen("w1", 1), seen("w2", 1)]);
+    const after = [window("r", 2.2), window("w1", 0.8, 5), window("w2", 0.9, 50)];
+    expect(judgeDropped(p, after)).toEqual({
+      verdict: "keep",
+      fingerprint: "w2",
+      beforeP95Ms: 1,
+      afterP95Ms: 0.9,
+    });
+  });
+
+  it("reverts on the worst read past 10 %, whatever the writes gained", () => {
+    const p = drop([seen("r1", 2), seen("r2", 2)], [seen("w", 1)]);
+    const after = [window("r1", 2.3), window("r2", 6), window("w", 0.1)];
+    expect(judgeDropped(p, after)).toMatchObject({ verdict: "revert", fingerprint: "r2" });
+  });
+
+  it("keeps on a read when no write reran, and claims nothing when nothing did", () => {
+    expect(judgeDropped(drop([seen("r", 2)], [seen("w", 1)]), [window("r", 2)])).toMatchObject({
+      verdict: "keep",
+      fingerprint: "r",
+    });
+    expect(judgeDropped(drop([seen("r", 2)], []), [window("x", 9)]).verdict).toBe("unmeasured");
+  });
+});
+
+describe("applyProposal on a drop", () => {
+  it("rethrows a failed drop without rebuilding the index it didn't drop", async () => {
+    const p = drop([], []);
+    const { ran, query } = recorder(Object.assign(new Error("deadlock"), { code: "40P01" }));
+    await expect(applyProposal(query, p)).rejects.toThrow("deadlock");
     expect(ran).toEqual([p.ddl]);
   });
 });

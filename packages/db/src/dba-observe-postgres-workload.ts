@@ -149,6 +149,11 @@ const IDENTS = new RegExp(IDENT, "g");
 const unquote = (ident: string): string =>
   ident.startsWith('"') ? ident.slice(1, -1).replaceAll('""', '"') : ident;
 
+// Every identifier a statement names, as Postgres folds it (unquoted to lower
+// case): a superset of the relations it reads or writes.
+export const namedRelations = (sql: string): string[] =>
+  [...sql.matchAll(IDENTS)].map(([id]) => (id.startsWith('"') ? unquote(id) : id.toLowerCase()));
+
 // The relations of `schema` a fingerprint can scan: tables, partitioned
 // tables, views and materialized views (a view's plan scans its base tables).
 const RELATIONS_SQL = `
@@ -167,10 +172,7 @@ async function tier1Candidates(
 ): Promise<FingerprintWindow[]> {
   const { rows } = await query(RELATIONS_SQL, [schema]);
   const relations = new Set(rows.map((r) => String(r["relname"])));
-  const namesRelation = (sql: string) =>
-    [...sql.matchAll(IDENTS)].some(([id]) =>
-      relations.has(id.startsWith('"') ? unquote(id) : id.toLowerCase()),
-    );
+  const namesRelation = (sql: string) => namedRelations(sql).some((id) => relations.has(id));
   return window.filter(
     (w) => EXPLAINABLE.test(w.query) && !w.query.includes(";") && namesRelation(w.query),
   );

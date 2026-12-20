@@ -86,7 +86,7 @@ export type {
   PostgresVerification,
   Verification,
 } from "./dba-apply-postgres.ts";
-export { applyProposal, judgeApplied, verifyApplied } from "./dba-apply-postgres.ts";
+export { applyProposal, judgeApplied, judgeDropped, verifyApplied } from "./dba-apply-postgres.ts";
 export { observeD1Catalog } from "./dba-observe-d1.ts";
 export type { D1Tier1Funnel, D1Tier1Stage } from "./dba-observe-d1-workload.ts";
 export {
@@ -96,6 +96,8 @@ export {
   observeD1Workload,
 } from "./dba-observe-d1-workload.ts";
 export { observePostgresCatalog } from "./dba-observe-postgres.ts";
+export type { IndexScanSnapshot } from "./dba-observe-postgres-unused.ts";
+export { observeUnusedIndexes, snapshotIndexScans } from "./dba-observe-postgres-unused.ts";
 export type {
   FingerprintWindow,
   StatementCounters,
@@ -108,8 +110,18 @@ export {
   snapshotPostgresStatements,
   statementWindow,
 } from "./dba-observe-postgres-workload.ts";
-export type { CreateIndexProposal, Proposal } from "./dba-proposal.ts";
-export { createD1IndexProposal, createIndexProposal, indexName } from "./dba-proposal.ts";
+export type {
+  CreateIndexProposal,
+  DropIndexProposal,
+  Proposal,
+  WorkloadEvidence,
+} from "./dba-proposal.ts";
+export {
+  createD1IndexProposal,
+  createIndexProposal,
+  dropIndexProposal,
+  indexName,
+} from "./dba-proposal.ts";
 export type { DohResolverOptions } from "./doh-resolver.ts";
 export { createDohResolver } from "./doh-resolver.ts";
 export type { DnsResolver, EgressGuardResult } from "./egress-guard.ts";

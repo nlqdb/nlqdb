@@ -2,16 +2,15 @@
 
 import { dbDurationMs } from "@nlqdb/otel";
 import { type Span, SpanStatusCode, trace } from "@opentelemetry/api";
-import type { Proposal } from "./dba-proposal.ts";
 
 // The one `db.observe` span every observer runs under: its proposal count and
 // any extra attributes the observer sets.
-export function withObserveSpan(
+export function withObserveSpan<P>(
   operation: string,
   schema: string,
-  observe: (span: Span) => Promise<Proposal[]>,
+  observe: (span: Span) => Promise<P[]>,
   system: "postgresql" | "sqlite" = "postgresql",
-): Promise<Proposal[]> {
+): Promise<P[]> {
   return withDbaSpan(
     "db.observe",
     operation,

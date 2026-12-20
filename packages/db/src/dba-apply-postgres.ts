@@ -8,7 +8,7 @@
 // inverse is the one stored on the proposal, never re-derived.
 
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
-import type { Proposal } from "./dba-proposal.ts";
+import type { DropIndexProposal, Proposal, WorkloadEvidence } from "./dba-proposal.ts";
 import { withDbaSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
 
@@ -52,16 +52,56 @@ export function judgeApplied(proposal: Proposal, after: FingerprintWindow[]): Po
   };
 }
 
+// Pure: a `drop_index` verdict. The drop is judged on the fingerprints of its
+// table that ran in both windows: any read more than 10 % slower reverts (the
+// worst one is reported); otherwise it is kept on its heaviest write — the
+// upkeep it saved — or, with no write rerun, its heaviest read.
+export function judgeDropped(
+  proposal: DropIndexProposal,
+  after: FingerprintWindow[],
+): PostgresVerification {
+  const now = new Map(after.map((w) => [w.fingerprint, w]));
+  // Each fingerprint of the side that reran, heaviest first in the window after.
+  const rerun = (side: WorkloadEvidence[]) =>
+    side
+      .flatMap((b) => {
+        const a = now.get(b.fingerprint);
+        return a ? [{ b, a }] : [];
+      })
+      .sort((x, y) => y.a.calls - x.a.calls);
+  const reads = rerun(proposal.evidence.reads);
+  const ratio = ({ a, b }: (typeof reads)[number]) => a.p95EstimateMs / b.p95EstimateMs;
+  const worst = reads
+    .filter((r) => r.a.p95EstimateMs > r.b.p95EstimateMs * REGRESSION_BOUND)
+    .sort((x, y) => ratio(y) - ratio(x))[0];
+  const shown = worst ?? rerun(proposal.evidence.writes)[0] ?? reads[0];
+  if (!shown) {
+    return { verdict: "unmeasured", reason: "no fingerprint of its table ran in both windows" };
+  }
+  return {
+    verdict: worst ? "revert" : "keep",
+    fingerprint: shown.b.fingerprint,
+    beforeP95Ms: shown.b.p95EstimateMs,
+    afterP95Ms: shown.a.p95EstimateMs,
+  };
+}
+
 // Runs the proposal's DDL. A failed `CONCURRENTLY` build leaves an invalid
 // index under the proposal's name, so its inverse clears it before the error
 // is rethrown — except when the name was already taken (42P07): that index
-// isn't this apply's to drop.
-export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promise<void> {
+// isn't this apply's to drop. A failed drop is only rethrown: the index is
+// still there (at worst marked invalid, which a retried drop clears), so
+// building it again would fail on its taken name.
+export function applyProposal(
+  query: PostgresQueryFn,
+  proposal: Proposal | DropIndexProposal,
+): Promise<void> {
   return withDbaSpan("db.apply", `apply_${proposal.kind}`, proposal.schema, async () => {
     try {
       await query(proposal.ddl, []);
     } catch (err) {
-      if ((err as { code?: unknown }).code !== "42P07") await query(proposal.inverse, []);
+      const taken = (err as { code?: unknown }).code === "42P07";
+      if (proposal.kind === "create_index" && !taken) await query(proposal.inverse, []);
       throw err;
     }
   });
@@ -71,11 +111,14 @@ export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promi
 // returning — the revert is part of verify, so no caller can skip it.
 export function verifyApplied(
   query: PostgresQueryFn,
-  proposal: Proposal,
+  proposal: Proposal | DropIndexProposal,
   after: FingerprintWindow[],
 ): Promise<PostgresVerification> {
   return withDbaSpan("db.verify", `verify_${proposal.kind}`, proposal.schema, async (span) => {
-    const v = judgeApplied(proposal, after);
+    const v =
+      proposal.kind === "drop_index"
+        ? judgeDropped(proposal, after)
+        : judgeApplied(proposal, after);
     span.setAttribute("nlqdb.dba.verdict", v.verdict);
     if (v.verdict === "revert") await query(proposal.inverse, []);
     return v;

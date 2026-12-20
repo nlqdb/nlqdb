@@ -4,7 +4,8 @@
 // `pg_stat_statements` preloaded; the unit env has no Postgres and skips it.
 // It also prints KPI A on the synthetic DB (attach → first proposal, in ms),
 // the Tier 1 hot fingerprints' p95 estimate before / after their index (KPI B)
-// and the injected regression's auto-revert (KPI C).
+// and the injected regression's auto-revert (KPI C); then the same for playbook
+// kind 1, unused-index drops.
 
 import { readFileSync } from "node:fs";
 import postgres from "postgres";
@@ -15,6 +16,8 @@ import {
   newTier1Funnel,
   observePostgresCatalog,
   observePostgresWorkload,
+  observeUnusedIndexes,
+  snapshotIndexScans,
   snapshotPostgresStatements,
   statementWindow,
   verifyApplied,
@@ -212,4 +215,89 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     // biome-ignore lint/suspicious/noConsole: the KPI C reading belongs in the CI log
     console.log("KPI C (synthetic): 1/1 regressions auto-reverted");
   }, 30_000);
+
+  // Playbook kind 1 (`GLOBAL-043` item 8). The window's app writes deployments
+  // and reads posts by published_at (its hash index serves that); no other
+  // non-constraint index is scanned. comments_user_id_idx covers an FK, so it
+  // is never proposed, used or not.
+  it("proposes a drop for each index unused over the window; dropped, verify keeps it; a read regression rebuilds it", async () => {
+    await conn.query("SELECT pg_stat_statements_reset()", []);
+    let nextId = 100_000;
+    const INSERT = "INSERT INTO dba_synth.deployments (id, tenant_id, region) VALUES ($1, $2, $3)";
+    const READ = "SELECT id FROM dba_synth.posts WHERE published_at = $1";
+    const flush = () => conn.query("SELECT pg_stat_force_next_flush()", []);
+    const runWindow = async (writes: number, reads: number) => {
+      for (let i = 0; i < writes; i++) {
+        const tenant = 1 + (i % 100);
+        await conn.query(INSERT, [nextId++, tenant, `r${tenant % 4}`]);
+      }
+      for (let i = 0; i < reads; i++) await conn.query(READ, [`2026-0${1 + (i % 9)}-15`]);
+      await flush();
+    };
+    const window = async (run: () => Promise<void>) => {
+      const from = await snapshotPostgresStatements(conn.query, SCHEMA);
+      await run();
+      return statementWindow(from, await snapshotPostgresStatements(conn.query, SCHEMA));
+    };
+
+    await flush();
+    const scansBefore = await snapshotIndexScans(conn.query, SCHEMA);
+    const before = await window(() => runWindow(300, 100));
+    const proposals = await observeUnusedIndexes(conn.query, SCHEMA, scansBefore, before);
+    expect(proposals.map((p) => `${p.table}.${p.index}(${p.columns})`).sort()).toEqual([
+      "deployments.deployments_region_only_idx(region)",
+      "memberships.memberships_tenant_incl_region_idx(tenant_id)",
+      "memberships.memberships_user_brin_idx(user_id)",
+      "posts.posts_author_id_idx(author_id)",
+    ]);
+    const region = proposals.find((p) => p.index === "deployments_region_only_idx");
+    const author = proposals.find((p) => p.index === "posts_author_id_idx");
+    if (!region || !author) throw new Error("no proposal to apply");
+    expect(region.evidence.writes.map((w) => w.calls)).toEqual([300]);
+    expect(region.evidence.reads).toEqual([]);
+    expect(author.evidence.reads.map((r) => r.calls)).toEqual([100]);
+
+    const exists = async (index: string) =>
+      (
+        await conn.query(
+          "SELECT 1 FROM pg_catalog.pg_indexes i JOIN pg_catalog.pg_class c ON c.relname = i.indexname JOIN pg_catalog.pg_index x ON x.indexrelid = c.oid WHERE i.schemaname = $1 AND i.indexname = $2 AND x.indisvalid",
+          [SCHEMA, index],
+        )
+      ).rows.length === 1;
+
+    // Kept: dropped, and the same writes ran after without it.
+    await applyProposal(conn.query, region);
+    expect(await exists(region.index)).toBe(false);
+    const v = await verifyApplied(conn.query, region, await window(() => runWindow(300, 0)));
+    // biome-ignore lint/suspicious/noConsole: the KPI B reading belongs in the CI log
+    console.log(`KPI B (synthetic, drop_index) ${region.index}: ${JSON.stringify(v)}`);
+    expect(v.verdict).toBe("keep");
+    expect(await exists(region.index)).toBe(false);
+    // biome-ignore lint/suspicious/noConsole: the KPI B reading belongs in the CI log
+    console.log("KPI B (synthetic, drop_index): 1/1 unused-index drops applied and kept");
+
+    // Reverted: a read of its table regressed after the drop — injected, JIT
+    // forced on its runs, as in the create_index KPI C case above.
+    await applyProposal(conn.query, author);
+    expect(await exists(author.index)).toBe(false);
+    for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
+      await conn.query(`SET ${knob} = 0`, []);
+    }
+    const regressed = await window(() => runWindow(0, 30));
+    await conn.query("RESET ALL", []);
+    const r = await verifyApplied(conn.query, author, regressed);
+    // biome-ignore lint/suspicious/noConsole: the KPI C reading belongs in the CI log
+    console.log(`KPI C (synthetic, drop_index, injected regression): ${JSON.stringify(r)}`);
+    expect(r.verdict).toBe("revert");
+    // The stored inverse rebuilt the app's own index, partial predicate included.
+    expect(await exists(author.index)).toBe(true);
+    const { rows } = await conn.query(
+      "SELECT indexdef FROM pg_catalog.pg_indexes WHERE schemaname = $1 AND indexname = $2",
+      [SCHEMA, author.index],
+    );
+    expect(String(rows[0]?.["indexdef"])).toContain("WHERE (author_id > 1000)");
+
+    await conn.query(region.inverse, []);
+    await conn.query("DELETE FROM dba_synth.deployments WHERE id >= 100000", []);
+  }, 60_000);
 });
