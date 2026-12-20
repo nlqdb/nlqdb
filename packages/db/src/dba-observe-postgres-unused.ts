@@ -82,12 +82,15 @@ export function snapshotIndexScans(
 // Each table's fingerprints are kept in the proposal for verify; past this
 // many per side, the heaviest stay — a bound on the ledger row.
 const MAX_EVIDENCE = 20;
-const WRITE = /^\s*(?:INSERT|UPDATE|DELETE|MERGE)\b/i;
+// Statements are classified by their first keyword, past any leading comment
+// (an ORM's or tracer's tag) or parenthesis: `pg_stat_statements` keeps both.
+const LEAD = String.raw`^(?:\s|\(|--[^\n]*|\/\*[\s\S]*?\*\/)*`;
+const WRITE = new RegExp(`${LEAD}(?:INSERT|UPDATE|DELETE|MERGE)\\b`, "i");
 // Utility statements (`ANALYZE t`, `VACUUM t`, `COPY t`, another index build)
 // name the table without reading it through an index, and catalog reads —
 // nlqdb's own snapshots among them — name it only as a column or alias: their
 // run-to-run jitter would revert a drop that changed nothing.
-const READ = /^\s*(?:SELECT|WITH|TABLE|VALUES)\b/i;
+const READ = new RegExp(`${LEAD}(?:SELECT|WITH|TABLE|VALUES)\\b`, "i");
 const CATALOG = /\bpg_(?:catalog|stat_statements)\b/i;
 
 const evidence = (w: FingerprintWindow): WorkloadEvidence => ({

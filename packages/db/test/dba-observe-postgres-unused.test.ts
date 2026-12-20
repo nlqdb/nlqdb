@@ -34,6 +34,8 @@ describe("observeUnusedIndexes", () => {
     const [p, ...rest] = await observeUnusedIndexes(query, "app", new Map([["42", 3]]), [
       seen("w", "INSERT INTO app.calls (region) VALUES ($1)"),
       seen("r", "SELECT id FROM app.calls WHERE tenant_id = $1"),
+      // An ORM's leading tag, kept by `pg_stat_statements`.
+      seen("tagged", "/* app:report */ select count(*) FROM app.calls WHERE day = $1"),
       seen("analyze", "ANALYZE app.calls"),
       seen("copy", "COPY app.calls FROM STDIN"),
       // nlqdb's own snapshot names `calls` as a column.
@@ -41,7 +43,7 @@ describe("observeUnusedIndexes", () => {
     ]);
     expect(rest).toEqual([]);
     expect(p?.evidence.writes.map((w) => w.fingerprint)).toEqual(["w"]);
-    expect(p?.evidence.reads.map((r) => r.fingerprint)).toEqual(["r"]);
+    expect(p?.evidence.reads.map((r) => r.fingerprint)).toEqual(["r", "tagged"]);
   });
 
   it("proposes nothing for an index scanned in the window or on a table only utility statements named", async () => {
