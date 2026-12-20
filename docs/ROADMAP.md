@@ -38,9 +38,11 @@ Number: LOC removed, KPIs A–C unchanged.
 
 ## 3 — Playbook proposal kinds
 
-Postgres and D1 each. Number: KPI B per kind, KPI C held at 100 %.
+Postgres and D1 each. Number: KPI B per kind, KPI C held at 100 %. Not
+gated on the spike: `GLOBAL-043` item 10 gates only deletion. Each kind
+starts on a synthetic DB (the 1a pattern), then the attached real ones.
 
-- [ ] Unused-index drops
+- [ ] Unused-index drops — propose a drop for an index no observed query uses (Postgres `idx_scan = 0` over the observe window, not unique / PK / constraint-backing; D1 an index no sampled query plan touches), apply it with its `CREATE INDEX` inverse, judge it on the write fingerprints (Postgres p95; D1 rows written per insert) and revert on a read regression. Number: drops kept on a synthetic DB 0 → 1, then rateme12
 - [ ] Bloat / autovacuum
 - [ ] Retype / enum proposals
 - [ ] Partitioning at size thresholds

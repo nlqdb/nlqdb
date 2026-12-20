@@ -1,73 +1,76 @@
-# Weekly review — 2026-12-13
+# Weekly review — 2026-12-20
 
 Current-state audit of `/daily` (≤ 4 KB, overwritten weekly). Window
-12-06 → 12-12: runs 329–340 (#1336–#1342, #1346–#1349, #1353) and six
-bot bumps (#1333, #1343–#1345, #1350, #1352). Focus set: **rows 12–13 un-darked:
-nlqdb-api 5xx rate and wall-time p50 / p95 read by `cf-quota.ts` every run.**
+12-13 → 12-19: runs 342–354 (#1356, #1357–#1366, #1370, #1371), the
+founder's #1367 and bot bumps #1368–#1369. Focus set: **playbook kind 1 —
+unused-index drops kept on a synthetic DB, 0 → 1.**
 
-## Worst: the week moved no number toward a goal (checks 1–2)
+## Worst: row 12 breached its floor (check 1)
 
-Eight of twelve runs were nulls (329–332, 337–340). The four levers: a CI
-skip (#1340), a draft adoption (#1341), advisories 7 → 0 (#1342), brand
-links 1 → 4 (#1346). Last week's focus did not move: `nlq` 75.6 → 71.9
-(48 impr, noise), `docs.nlqdb.com/cli/` still Crawled – not indexed (last
-crawl 09-30), and its box is date-gated to 12-24. GSC 28 d
-(11-13→12-11): 1,461 impr (1,274), **9 clicks (9)**, pos 25.8 (27.9);
-DR4 0.0. Engine KPIs A–C flat for a third week. The spike call is 30 d
-old (mailbox #3) and gates deletion, playbook and the `/blog` box; the
-four-null proposal (mailbox #4) is 19 d unanswered. D1 cap: **no breach**,
-12-06→12-12 closed 51–62 % (`cf-quota.ts`, re-run today), but `omer-board`
-climbs 1.18 → 1.28 M/day; mailbox #1 is 25 d old.
+`cf-quota.ts`, re-run today: 12-14→12-20 **45 × 5xx of 6,010 = 0.75 %**
+(last week 0.20–0.25 %); 12-17 alone 41 / 1,154 — a scanner's magic-link
+bursts. Answered in-week: Resend 429s now answer 429 (#1366) and the
+per-email cap holds a burst at 3 (#1370); 12-17 rolls off 12-24. Residual:
+12-18 2, 12-19 1 (0.10 %, at the floor) — walker `/v1/ask` 502s. p95 better
+(0.86–3.01 s/day vs 1.03–5.49 s). D1 cap: **12-19 closed 5.92 M = 118 %**
+(`successful` 2.67 M), the third breach since 12-02; mailbox #1, 32 d.
+Engine KPIs A–C flat a fourth week. GSC 28 d: 1,624 impr (1,461), 15 clicks
+(9), pos 27.0; **10 of 15 clicks land on `/security/hall-of-fame/`**, so
+goal-relevant clicks are ~5. DR4 0.0.
 
-## Dark metrics (check 4): rows 12–13's blocker is gone
+## Monoculture: nine nulls beside an open engine box (checks 2, 6)
 
-Row 12 says "no CF-analytics container access"; untrue. The
-`CLOUDFLARE_API_TOKEN` that `cf-quota.ts` uses reads
-`workersInvocationsAdaptive` today: nlqdb-api 12-06→12-12 had 6,525
-invocations, 4,008 HTTP, **8 × 502 = 0.20 % 5xx**, 2 thrown exceptions
-(12-07, 12-08); five of the 502s fell in one hour (12-07 19:00 UTC), over
-`GLOBAL-025`'s < 0.1 % 5xx floor. Rows 12–13 were carried 139 d for want
-of one GraphQL query. That is the focus, as a `ROADMAP.md` § 0 box so a
-run pulls it. Row 15 (E2E 0.22): sdk and examples last passed 11-27,
-agent-dispatchable. Rows 8–9 stay dark by rule 8.
+Levers: #1356 (last week's focus, done the same day), #1365 CI red, #1366,
+#1370. Nine runs nulled with "1b, deletion and playbook wait on the
+founder" (#1371). Nothing gates the playbook: `GLOBAL-043` item 10 gates
+only deletion, and step 2 skips a human-blocked box to the next. rateme12
+has no missing index, so a new proposal kind is its only agent path to
+KPI B > 0. This PR un-gates `ROADMAP.md` § 3, specifies kind 1 and makes
+it the focus; the reading is filed for veto (mailbox "Confirm the playbook
+starts before the spike call"), reversible in one line.
 
 ## Delta integrity (check 5): held
 
 | Claim | Re-run today |
 |---|---|
-| Advisories on SDK / zod / agents 7 → 0 (#1342) | `bun audit`: 0 on those three |
-| Links into `docs.nlqdb.com/cli/` 1 → 4 (#1346) | source: `/integrations/` + `solve/[slug]` attach card (3 pages) |
-| Bot PRs park on preview 1 → 0 (#1340) | `Preview app` *skipped* on #1352's bot runs |
-| GSC 1,455 impr / 9 clicks, `nlq` 72.0 (#1353) | 1,461 / 9, 71.9 one day on |
+| Burst to one address sends 10 → 3 (#1370) | `vitest -t "concurrent burst"`: pass, asserts 3 sends |
+| Resend 429 → 429, not 500 (#1366) | `magic-link-send-error.test.ts`: 2/2 |
+| `tools/eval` red → green (#1365) | `bun test`: 352/352, 10.5 s |
+| cf-quota prints 5xx, p50/p95 (#1356) | ran: per-day rows + window line |
 
-`bun audit` still lists 62 (1 critical: `cross-spawn` < 7.1, Windows-only,
-via `agents` and `@changesets/cli`); #1342 raised `apps/mcp` 568 → 865 KiB
-gzip, under the `GLOBAL-013` cap and named in its body.
+#1366's "7-day 0.70 → 0.19 %" is a replay on 12-17's traffic, labelled so;
+the live window still reads 0.75 % until 12-24.
 
 ## Inert output (check 3)
 
-Eight null PRs each re-printed the header, and rows 14a/14b list every day
-since 11-12, flagged three weeks running. Folding nulls needs a `daily.md`
-step-4 change; still a finding, not this PR's edit.
+Null PRs remain scorecard-only, but their reads found the week's real
+levers (run 350's magic-link 500s → runs 352–353; run 354 the D1 breach),
+so they stay. Rows 14a / 14b list every day since 11-12 — a changelog in a
+current-state file, flagged four weeks. Fix: `daily.md` step 1 now keeps the ops rows to
+`cf-quota.ts`'s 7 days; the next run trims them.
+
+## Dark metrics (check 4)
+
+Row 15 (E2E 0.67): sdk, mcp and examples passed 12-19 on #1369's bump
+(live jobs skipped); opencheck stays dark (costs money). Rows 8–9 dark
+(rule 8); rows 4–5 N = 0 until builders; row 16 waits on mailbox #3 (37 d).
 
 ## Prompt drift (check 6)
 
 Every `GLOBAL`/`SK` ID, link and path in `daily.md` and `weekly.md`
-resolves (scripted check). No `daily.md` change.
+resolves (scripted). #1367's step-3 removal left no dangling reference.
 
 ## README roadmap (check 7)
 
-Markers hold: "Now" names the attach loop, the spike and rateme12 as `~`
-(founder call / no missing index), the playbook `◯`. No change.
+Markers hold: attach loop, spike and rateme12 `~`, playbook `◯` until kind
+1 ships. No change.
 
 ## Free-model roster (check 8)
 
-Plan chain unchanged: groq `qwen/qwen3.8-27b` → gemini `gemini-3.8-flash`
-→ cerebras `gpt-oss-120b` → groq `gpt-oss-120b` → workers-ai → openrouter
-→ mistral `codestral-latest`. Today's search
+Chain unchanged: groq `qwen/qwen3.8-27b` → gemini → cerebras `gpt-oss-120b`
+→ groq `gpt-oss-120b` → workers-ai → openrouter → mistral. Today's search
 ([OpenRouter](https://openrouter.ai/blog/tutorials/free-llm-apis-compared/),
 [awesome-freellm-apis](https://github.com/open-free-llm-api/awesome-freellm-apis),
-[wetheflywheel](https://wetheflywheel.com/en/ai-model-access/free-llm-api-tiers-2026/),
-[Mistral help](https://help.mistral.ai/en/articles/450104-how-can-i-try-the-api-for-free-with-the-experiment-plan))
-names nothing stronger than the head; one claim that Mistral's free tier
-ended is not borne out (2026 sources still list it). No mailbox bullet.
+[wetheflywheel](https://wetheflywheel.com/en/ai-model-access/free-llm-api-tiers-2026/))
+names nothing renewable and stronger; NVIDIA NIM, whose key exists, stays
+parked as a finite credit pool (`SK-LLM-028`). No mailbox bullet.
