@@ -44,16 +44,16 @@ the live window still reads 0.75 % until 12-24.
 ## Inert output (check 3)
 
 Null PRs remain scorecard-only, but their reads found the week's real
-levers (run 351 → 352 → 353; run 354 the D1 breach), so they stay. Rows
-14a / 14b list every day since 11-12 — a changelog in a current-state
-file, flagged four weeks. Fix: `daily.md` step 1 now keeps the ops rows to
+levers (run 350's magic-link 500s → runs 352–353; run 354 the D1 breach),
+so they stay. Rows 14a / 14b list every day since 11-12 — a changelog in a
+current-state file, flagged four weeks. Fix: `daily.md` step 1 now keeps the ops rows to
 `cf-quota.ts`'s 7 days; the next run trims them.
 
 ## Dark metrics (check 4)
 
-Row 15 (E2E 0.02): sdk and examples last passed 11-27 (23 d) and are
-agent-dispatchable — a candidate once kind 1 lands. Rows 8–9 dark (rule 8);
-rows 4–5 N = 0 until builders; row 16 waits on mailbox #3 (37 d).
+Row 15 (E2E 0.67): sdk, mcp and examples passed 12-19 on #1369's bump
+(live jobs skipped); opencheck stays dark (costs money). Rows 8–9 dark
+(rule 8); rows 4–5 N = 0 until builders; row 16 waits on mailbox #3 (37 d).
 
 ## Prompt drift (check 6)
 
