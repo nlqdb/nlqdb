@@ -14,8 +14,11 @@
 // indexes (the constraint is the use), an index that covers a foreign key by
 // Tier 0's rule (it would re-propose it: drop, then create, forever),
 // expression indexes (no column list for the card yet), invalid or unready
-// ones (a failed `CONCURRENTLY` build is Tier 0's to clear) and partitions'
-// indexes (dropped only with their parent's).
+// ones (a failed `CONCURRENTLY` build is Tier 0's to clear), partitions'
+// indexes (dropped only with their parent's), and a clustered index or one in
+// its own tablespace (`pg_get_indexdef` restores neither, so the revert
+// wouldn't be exact). Nor is an index on a table no fingerprint of the window
+// named: verify could measure neither a gain nor a regression.
 
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
 import { namedRelations } from "./dba-observe-postgres-workload.ts";
@@ -52,6 +55,7 @@ JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_stat_all_indexes s ON s.indexrelid = i.indexrelid
 WHERE n.nspname = $1 AND c.relkind = 'r' AND NOT c.relispartition
   AND i.indisvalid AND i.indisready AND i.indexprs IS NULL
+  AND NOT i.indisclustered AND ic.reltablespace = 0
   AND NOT i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = i.indexrelid)
   AND NOT EXISTS (
@@ -87,8 +91,9 @@ const evidence = (w: FingerprintWindow): WorkloadEvidence => ({
   p95EstimateMs: w.p95EstimateMs,
 });
 
-// The indexes unused between `before` and now, largest first — the most
-// upkeep saved — each with the window's fingerprints naming its table.
+// The indexes unused between `before` and now on a table the window touched,
+// largest first — the most upkeep saved — each with the fingerprints naming
+// its table.
 // `window` is the same observe window's `statementWindow`.
 export function observeUnusedIndexes(
   query: PostgresQueryFn,
@@ -101,29 +106,32 @@ export function observeUnusedIndexes(
     const unused = rows.filter((r) => before.get(String(r["oid"])) === Number(r["scans"]));
     span.setAttribute("nlqdb.dba.droppable", rows.length);
     span.setAttribute("nlqdb.dba.unused", unused.length);
-    const proposals = unused.map((r) => {
+    const proposals = unused.flatMap((r) => {
       const table = String(r["table_name"]);
       const onTable = window.filter((w) => namedRelations(w.query).includes(table));
+      if (onTable.length === 0) return [];
       const writes = onTable.filter((w) => WRITE.test(w.query));
       const reads = onTable.filter((w) => !WRITE.test(w.query));
       const index = String(r["index_name"]);
       const columns = JSON.parse(String(r["columns"])) as string[];
       const writeCalls = writes.reduce((n, w) => n + w.calls, 0);
-      return dropIndexProposal({
-        schema,
-        table,
-        index,
-        columns,
-        indexDef: String(r["index_def"]),
-        reason: `No query used the index ${index} on ${table}(${columns.join(", ")}) over the window, while ${writeCalls} writes kept it up to date; dropping it saves that upkeep and its ${Math.round(Number(r["index_bytes"]) / 1024)} kB.`,
-        evidence: {
-          rowEstimate: Number(r["row_estimate"]),
-          tableBytes: Number(r["table_bytes"]),
-          indexBytes: Number(r["index_bytes"]),
-          reads: reads.slice(0, MAX_EVIDENCE).map(evidence),
-          writes: writes.slice(0, MAX_EVIDENCE).map(evidence),
-        },
-      });
+      return [
+        dropIndexProposal({
+          schema,
+          table,
+          index,
+          columns,
+          indexDef: String(r["index_def"]),
+          reason: `No query used the index ${index} on ${table}(${columns.join(", ")}) over the window, while ${writeCalls} writes kept it up to date; dropping it saves that upkeep and its ${Math.round(Number(r["index_bytes"]) / 1024)} kB.`,
+          evidence: {
+            rowEstimate: Number(r["row_estimate"]),
+            tableBytes: Number(r["table_bytes"]),
+            indexBytes: Number(r["index_bytes"]),
+            reads: reads.slice(0, MAX_EVIDENCE).map(evidence),
+            writes: writes.slice(0, MAX_EVIDENCE).map(evidence),
+          },
+        }),
+      ];
     });
     return proposals.sort(
       (a, b) => b.evidence.indexBytes - a.evidence.indexBytes || a.index.localeCompare(b.index),

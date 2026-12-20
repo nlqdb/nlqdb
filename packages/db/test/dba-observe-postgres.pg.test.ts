@@ -217,9 +217,10 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
   }, 30_000);
 
   // Playbook kind 1 (`GLOBAL-043` item 8). The window's app writes deployments
-  // and reads posts by published_at (its hash index serves that); no other
-  // non-constraint index is scanned. comments_user_id_idx covers an FK, so it
-  // is never proposed, used or not.
+  // and memberships and reads posts by published_at (its hash index serves
+  // that); no other non-constraint index is scanned. comments_user_id_idx
+  // covers an FK, so it is never proposed, used or not; an index on a table
+  // the window didn't touch isn't either — verify could judge nothing.
   it("proposes a drop for each index unused over the window; dropped, verify keeps it; a read regression rebuilds it", async () => {
     await conn.query("SELECT pg_stat_statements_reset()", []);
     let nextId = 100_000;
@@ -242,7 +243,18 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
 
     await flush();
     const scansBefore = await snapshotIndexScans(conn.query, SCHEMA);
-    const before = await window(() => runWindow(300, 100));
+    const MEMBER =
+      "INSERT INTO dba_synth.memberships (user_id, tenant_id, region) VALUES ($1, $2, $3)";
+    // Without memberships' writes, its two indexes sit on an untouched table.
+    const quiet = await window(() => runWindow(30, 10));
+    expect(
+      (await observeUnusedIndexes(conn.query, SCHEMA, scansBefore, quiet)).map((p) => p.table),
+    ).not.toContain("memberships");
+    const before = await window(async () => {
+      await runWindow(300, 100);
+      for (let i = 0; i < 50; i++) await conn.query(MEMBER, [1 + i, 1, "r1"]);
+      await flush();
+    });
     const proposals = await observeUnusedIndexes(conn.query, SCHEMA, scansBefore, before);
     expect(proposals.map((p) => `${p.table}.${p.index}(${p.columns})`).sort()).toEqual([
       "deployments.deployments_region_only_idx(region)",
@@ -299,5 +311,6 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
 
     await conn.query(region.inverse, []);
     await conn.query("DELETE FROM dba_synth.deployments WHERE id >= 100000", []);
+    await conn.query("DELETE FROM dba_synth.memberships WHERE tenant_id = 1 AND user_id <= 50", []);
   }, 60_000);
 });
