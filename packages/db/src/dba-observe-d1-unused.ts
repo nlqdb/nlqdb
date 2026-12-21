@@ -15,9 +15,10 @@
 // a view or trigger names (their reads plan only inside other statements),
 // and an index on a table that no window text names (verify could judge
 // nothing) or that a text naming it hides from the plan: clipped by the
-// analytics, a second statement, one that doesn't prepare, or a `LIKE ?` /
+// analytics, a second statement, one that doesn't prepare, a `LIKE ?` /
 // `GLOB ?` (SQLite plans a bound prefix pattern as an index range, a NULL as
-// a scan). A clipped text can name the table past its cut, so every drop also
+// a scan) or an `IS ?` (on a NOT NULL column, `IS NULL` folds to false and
+// scans, where the app's bound `?` searches the index). A clipped text can name the table past its cut, so every drop also
 // guards on the clipped texts that don't name its table. The window is the
 // analytics' heaviest 100 texts, so a light query that needs the index can go
 // unseen.
@@ -120,7 +121,7 @@ export function observeD1UnusedIndexes(
       const plannable = (q: string) =>
         q.length < CLIPPED_LENGTH &&
         !q.replace(/;\s*$/, "").includes(";") &&
-        !/\b(?:LIKE|GLOB)\s+\?/i.test(literalFree(q));
+        !/\b(?:LIKE|GLOB|IS(?:\s+NOT\s+DISTINCT\s+FROM)?)\s+\?/i.test(literalFree(q));
       const toPlan = named.filter((i) => plannable(i.query));
       const plans = await planEach(
         batch,
