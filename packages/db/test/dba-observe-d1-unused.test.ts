@@ -46,6 +46,9 @@ CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT);
 CREATE INDEX people_name_idx ON people (name);
 CREATE TABLE flags (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
 CREATE INDEX flags_name_idx ON flags (name);
+CREATE TABLE words (id INTEGER PRIMARY KEY, word TEXT);
+CREATE TABLE banned (id INTEGER PRIMARY KEY, word TEXT);
+CREATE INDEX banned_word_idx ON banned (word);
 INSERT INTO users (email) VALUES ('a@x'), ('b@x'), ('c@x');
 INSERT INTO posts (user_id, region, title, body) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) SELECT 1 + i % 3, 'eu', 't' || i, 'b' FROM n;
 `;
@@ -132,6 +135,17 @@ const blindTexts: D1QueryInsight[] = [
     rowsWritten: 0,
     totalRowsRead: 5,
   },
+  // The IN probes banned's index: its plan row reads `USING INDEX … FOR
+  // IN-OPERATOR`.
+  {
+    query: "SELECT id FROM words WHERE word NOT IN (SELECT word FROM banned)",
+    calls: 5,
+    meanMs: 0,
+    rowsRead: 1,
+    rowsReturned: 1,
+    rowsWritten: 0,
+    totalRowsRead: 5,
+  },
   {
     query: "INSERT INTO tags (name) VALUES (?)",
     calls: 5,
@@ -160,9 +174,10 @@ describe("observeD1UnusedIndexes → apply → verify on a local D1", () => {
     const before = await window(fetchFn);
     const proposals = await observeD1UnusedIndexes(batch, [...before, ...blindTexts]);
 
-    // Not the FK's index, the one the read uses, the expression index, the
-    // partial one (its use hangs on bound values), a table a blind text
-    // names (a `GLOB ?` and an `IS ?` among them), one no text names, or one a view reads.
+    // Not the FK's index, the one the read uses, one an IN probes, the
+    // expression index, the partial one (its use hangs on bound values), a
+    // table a blind text names (a `GLOB ?` and an `IS ?` among them), one no
+    // text names, or one a view reads.
     expect(proposals.map((p) => [p.table, p.index, p.columns])).toEqual([
       ["posts", "posts_region_idx", ["region"]],
       ["posts", "posts_region_title_idx", ["region", "title"]],

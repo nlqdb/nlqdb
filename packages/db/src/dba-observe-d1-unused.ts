@@ -134,8 +134,10 @@ export function observeD1UnusedIndexes(
         ...toPlan.filter((_, i) => plans[i] === null),
       ];
 
+      // `SEARCH t USING INDEX i (c=?)`, `SCAN t USING COVERING INDEX i`, and
+      // an IN's probe: `USING INDEX i FOR IN-OPERATOR`.
       const unused = droppable.filter((d) => {
-        const used = new RegExp(`\\bUSING (?:COVERING )?INDEX ${regexLiteral(d.index)}(?: \\(|$)`);
+        const used = new RegExp(`\\bUSING (?:COVERING )?INDEX ${regexLiteral(d.index)}(?: |$)`);
         return !details.some((detail) => used.test(detail));
       });
       span.setAttribute("nlqdb.dba.unused", unused.length);
