@@ -114,10 +114,14 @@ export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promi
 
 // Judges an applied proposal and, on a regression, runs its inverse before
 // returning — the revert is part of verify, so no caller can skip it. A drop's
-// inverse is a `CONCURRENTLY` rebuild: one that fails leaves an invalid index
-// under the name, so its drop clears it before the error is rethrown — else
-// the `dba_verify` job's retry would hit the taken name (42P07) forever. A
-// 42P07 itself is an index nlqdb didn't build: never dropped.
+// inverse is a `CONCURRENTLY` rebuild: one that fails past its catalog entry
+// leaves an invalid index under the name, so its drop clears it before the
+// error is rethrown — else the `dba_verify` job's retry would hit the taken
+// name (42P07) forever. Only an index the catalog marks invalid is dropped: a
+// rebuild that failed before its name check (a lock timeout, a lost
+// connection) may find a valid index the app made since, never nlqdb's to
+// drop. A 42P07 is an index nlqdb didn't build — invalid too while the app's
+// own `CONCURRENTLY` build runs: never dropped.
 export function verifyApplied(
   query: PostgresQueryFn,
   proposal: Proposal,
@@ -134,10 +138,25 @@ export function verifyApplied(
       await query(proposal.inverse, []);
     } catch (err) {
       const taken = (err as { code?: unknown }).code === "42P07";
-      // No leftover when the build failed before its catalog entry (42704).
-      if (proposal.kind === "drop_index" && !taken) await query(proposal.ddl, []).catch(() => {});
+      if (proposal.kind === "drop_index" && !taken) {
+        await clearInvalidIndex(query, proposal).catch(() => {});
+      }
       throw err;
     }
     return v;
   });
+}
+
+// A failed rebuild's leftover: the index under the drop's name, if the catalog
+// marks it invalid. None (the build failed before its catalog entry) or a
+// valid one is left as it is.
+const INVALID_INDEX_SQL = `
+SELECT 1 FROM pg_catalog.pg_index i
+JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relname = $2 AND NOT i.indisvalid`;
+
+async function clearInvalidIndex(query: PostgresQueryFn, proposal: DropIndexProposal) {
+  const { rows } = await query(INVALID_INDEX_SQL, [proposal.schema, proposal.index]);
+  if (rows.length) await query(proposal.ddl, []);
 }

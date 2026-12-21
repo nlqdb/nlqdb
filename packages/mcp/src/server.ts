@@ -233,7 +233,8 @@ export function createServer(opts: ServerOptions): McpServer {
       description:
         "Apply a proposal on the attached database: its DDL runs (Postgres: an index built or dropped CONCURRENTLY; D1: the index, then PRAGMA optimize), the ledger records this key as who decided, and verify measures the queries it touches after the window — a regression is reverted automatically by the stored inverse. Applying the same id again is a no-op (`replayed: true`).",
       inputSchema: applyProposalInputShape,
-      // Additive DDL with a stored inverse and auto-revert on regression;
+      // Index DDL only (a build or a drop, no row touched) with a stored
+      // inverse and auto-revert on regression;
       // a second call with the same id changes nothing.
       annotations: { destructiveHint: false, idempotentHint: true },
     },

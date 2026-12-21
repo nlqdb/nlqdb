@@ -169,17 +169,34 @@ describe("applyProposal on a drop", () => {
 describe("verifyApplied on a drop", () => {
   const p = drop([seen("r", 2)], []);
   const regressed = [window("r", 5)];
-  // Throws on the rebuild, the revert's first statement.
-  const failing = (code: string) => recorder(Object.assign(new Error("rebuild"), { code }));
+  // Throws `code` on the rebuild, the revert's first statement; the catalog
+  // read answers whether an invalid index sits under the name.
+  const failing = (code: string, invalid: boolean) => {
+    const ran: string[] = [];
+    const query: PostgresQueryFn = async (sql, params) => {
+      ran.push(sql.includes("indisvalid") ? `invalid?${JSON.stringify(params)}` : sql);
+      if (ran.length === 1) throw Object.assign(new Error("rebuild"), { code });
+      const rows = sql.includes("indisvalid") && invalid ? [{ "?column?": 1 }] : [];
+      return { rows, rowCount: rows.length };
+    };
+    return { ran, query };
+  };
+  const check = 'invalid?["app","posts_region_idx"]';
 
   it("clears a failed rebuild's invalid index so a retry can build it, then rethrows", async () => {
-    const { ran, query } = failing("57014");
+    const { ran, query } = failing("57014", true);
     await expect(verifyApplied(query, p, regressed)).rejects.toThrow("rebuild");
-    expect(ran).toEqual([p.inverse, p.ddl]);
+    expect(ran).toEqual([p.inverse, check, p.ddl]);
+  });
+
+  it("never drops a valid index under the name: the app's, made since the drop", async () => {
+    const { ran, query } = failing("55P03", false);
+    await expect(verifyApplied(query, p, regressed)).rejects.toThrow("rebuild");
+    expect(ran).toEqual([p.inverse, check]);
   });
 
   it("never drops an index under a name it didn't rebuild", async () => {
-    const { ran, query } = failing("42P07");
+    const { ran, query } = failing("42P07", true);
     await expect(verifyApplied(query, p, regressed)).rejects.toThrow("rebuild");
     expect(ran).toEqual([p.inverse]);
   });
