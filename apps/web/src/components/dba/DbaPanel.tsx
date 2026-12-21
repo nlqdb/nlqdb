@@ -171,7 +171,7 @@ function Body({
           <pre className="dba__sql dba__sql--inverse">
             <code>{c.inverse}</code>
           </pre>
-          {c.status === "proposed" && <Decide id={c.id} onDecided={onDecided} />}
+          {c.status === "proposed" && <Decide id={c.id} kind={c.kind} onDecided={onDecided} />}
           {notes[c.id] && (
             <p className="keys__status" role="status">
               {notes[c.id]}
@@ -183,9 +183,17 @@ function Body({
   );
 }
 
-// Apply builds the index `CONCURRENTLY`; verify judges it after its window and
-// reverts it if its query got slower. A reject keeps the reason given.
-function Decide({ id, onDecided }: { id: number; onDecided: OnDecided }) {
+// Apply builds or drops the index `CONCURRENTLY`; verify judges it after its
+// window and runs its undo if a query got slower. A reject keeps the reason given.
+function Decide({
+  id,
+  kind,
+  onDecided,
+}: {
+  id: number;
+  kind: DbaChange["kind"];
+  onDecided: OnDecided;
+}) {
   const [busy, setBusy] = useState<Verb | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -207,7 +215,11 @@ function Decide({ id, onDecided }: { id: number; onDecided: OnDecided }) {
         disabled={busy !== null}
         onClick={() => void run("apply")}
       >
-        {busy === "apply" ? "Building the index…" : "Apply"}
+        {busy === "apply"
+          ? kind === "drop_index"
+            ? "Dropping the index…"
+            : "Building the index…"
+          : "Apply"}
       </button>
       <input
         className="dba__reason"
