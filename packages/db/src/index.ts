@@ -79,6 +79,7 @@ export {
   applyD1Proposal,
   isD1ProposalDdl,
   judgeD1Applied,
+  judgeD1Dropped,
   verifyD1Applied,
 } from "./dba-apply-d1.ts";
 export type {
@@ -88,6 +89,7 @@ export type {
 } from "./dba-apply-postgres.ts";
 export { applyProposal, judgeApplied, judgeDropped, verifyApplied } from "./dba-apply-postgres.ts";
 export { observeD1Catalog } from "./dba-observe-d1.ts";
+export { observeD1UnusedIndexes } from "./dba-observe-d1-unused.ts";
 export type { D1Tier1Funnel, D1Tier1Stage } from "./dba-observe-d1-workload.ts";
 export {
   D1_TIER1_STAGES,
@@ -112,6 +114,7 @@ export {
 } from "./dba-observe-postgres-workload.ts";
 export type {
   CreateIndexProposal,
+  D1QueryEvidence,
   DropIndexProposal,
   Proposal,
   WorkloadEvidence,
@@ -119,6 +122,7 @@ export type {
 export {
   createD1IndexProposal,
   createIndexProposal,
+  dropD1IndexProposal,
   dropIndexProposal,
   indexName,
 } from "./dba-proposal.ts";

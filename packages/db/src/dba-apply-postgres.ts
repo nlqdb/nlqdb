@@ -38,6 +38,9 @@ export type D1Verification =
       afterMeanMs: number;
       beforeRowsRead: number;
       afterRowsRead: number;
+      // A drop's write: the rows written per run it saved (`judgeD1Dropped`).
+      beforeRowsWritten?: number;
+      afterRowsWritten?: number;
     }
   | Unmeasured;
 
