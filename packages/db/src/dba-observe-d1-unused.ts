@@ -6,7 +6,10 @@
 // drop is judged on the writes and reverted on a read that reads more rows.
 //
 // Never proposed: unique, primary-key and other constraint-backing indexes
-// (`origin` ≠ `c`), expression indexes (no column list for the card), an index
+// (`origin` ≠ `c`), expression indexes (no column list for the card), partial
+// indexes (the plans bind each `?` to NULL, but SQLite plans a partial index
+// against the app's bound values — `WHERE s = ?` with `s = 1` uses an index
+// `WHERE s = 1`, so no unbound plan can show its use), an index
 // that covers a foreign key by Tier 0's rule (SQLite's FK checks use it
 // without a plan showing it; Tier 0 would re-propose it), an index on a table
 // a view or trigger names (their reads plan only inside other statements),
@@ -82,7 +85,10 @@ export function observeD1UnusedIndexes(
       );
       const plain = tables.flatMap((table, i) =>
         (perTable[i * 2] ?? [])
-          .filter((ix) => ix["origin"] === "c" && Number(ix["unique"]) === 0)
+          .filter(
+            (ix) =>
+              ix["origin"] === "c" && Number(ix["unique"]) === 0 && Number(ix["partial"]) === 0,
+          )
           .map((ix) => ({ table, index: String(ix["name"]), fks: perTable[i * 2 + 1] ?? [] })),
       );
       if (plain.length === 0) return [];

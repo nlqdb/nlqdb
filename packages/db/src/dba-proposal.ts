@@ -172,7 +172,7 @@ export function dropIndexProposal(
 }
 
 // D1's drop: SQLite has no `CONCURRENTLY`, and the inverse is the index's own
-// `sqlite_master.sql` — partial predicate and collations too — which SQLite
+// `sqlite_master.sql` — collations and sort orders too — which SQLite
 // stores as `CREATE INDEX <name> …` however it was written. No `IF EXISTS` on
 // the drop, as on Postgres.
 export function dropD1IndexProposal(

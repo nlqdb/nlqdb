@@ -30,7 +30,8 @@ CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id)
 CREATE INDEX posts_user_idx ON posts (user_id);
 CREATE INDEX posts_title_idx ON posts (title);
 CREATE INDEX posts_region_idx ON posts (region);
-create index if not exists posts_region_title_idx on posts (region, title collate nocase) where region is not null;
+create index if not exists posts_region_title_idx on posts (region, title collate nocase);
+CREATE INDEX posts_eu_body_idx ON posts (body) WHERE region = 'eu';
 CREATE INDEX posts_lower_title_idx ON posts (lower(title));
 CREATE TABLE audit (id INTEGER PRIMARY KEY, kind TEXT);
 CREATE INDEX audit_kind_idx ON audit (kind);
@@ -134,18 +135,19 @@ describe("observeD1UnusedIndexes → apply → verify on a local D1", () => {
     const before = await window(fetchFn);
     const proposals = await observeD1UnusedIndexes(batch, [...before, ...blindTexts]);
 
-    // Not the FK's index, the one the read uses, the expression index, a
-    // table a blind text names, one no text names, or one a view reads.
+    // Not the FK's index, the one the read uses, the expression index, the
+    // partial one (its use hangs on bound values), a table a blind text
+    // names, one no text names, or one a view reads.
     expect(proposals.map((p) => [p.table, p.index, p.columns])).toEqual([
       ["posts", "posts_region_idx", ["region"]],
       ["posts", "posts_region_title_idx", ["region", "title"]],
     ]);
     const original = await indexSql(batch);
-    const [region, partial] = proposals as [(typeof proposals)[0], (typeof proposals)[0]];
+    const [region, composite] = proposals as [(typeof proposals)[0], (typeof proposals)[0]];
     expect(region.ddl).toBe('DROP INDEX "posts_region_idx"');
-    expect(partial.inverse).toBe(original["posts_region_title_idx"]);
-    expect(partial.evidence.d1Workload?.writes.map((w) => w.query)).toEqual([INSERT]);
-    expect(partial.evidence.d1Workload?.reads.map((w) => w.query)).toEqual([READ]);
+    expect(composite.inverse).toBe(original["posts_region_title_idx"]);
+    expect(composite.evidence.d1Workload?.writes.map((w) => w.query)).toEqual([INSERT]);
+    expect(composite.evidence.d1Workload?.reads.map((w) => w.query)).toEqual([READ]);
     // The verbs refuse a D1 drop until the jobs carry it.
     expect(isD1ProposalDdl(region)).toBe(false);
 
@@ -162,9 +164,9 @@ describe("observeD1UnusedIndexes → apply → verify on a local D1", () => {
 
     // Reverted: the app drops the read's own index after the apply (an
     // injected regression), so the read scans; verify rebuilds the drop's.
-    await applyD1Proposal(batch, partial);
+    await applyD1Proposal(batch, composite);
     await batch(["DROP INDEX posts_title_idx"]);
-    const reverted = await verifyD1Applied(batch, partial, await window(fetchFn));
+    const reverted = await verifyD1Applied(batch, composite, await window(fetchFn));
     expect(reverted).toMatchObject({ verdict: "revert", query: READ });
     if (reverted.verdict === "unmeasured") throw new Error("unmeasured");
     expect(reverted.afterRowsRead).toBeGreaterThan(reverted.beforeRowsRead * 100);
