@@ -16,10 +16,10 @@
 
 import { promises as dns } from "node:dns";
 import {
+  type CreateIndexProposal,
   newTier1Funnel,
   observePostgresWorkload,
   openByoPostgres,
-  type Proposal,
   snapshotPostgresStatements,
   statementWindow,
 } from "@nlqdb/db";
@@ -31,7 +31,7 @@ import { sqliteD1 } from "./test-sqlite-d1.ts";
 const url = process.env["SPIKE_ATTACH_URL"];
 const applyOn = process.env["SPIKE_APPLY"] === "1";
 // The first case's Tier 1 proposals, the second case's input.
-let tier1: Proposal[] = [];
+let tier1: CreateIndexProposal[] = [];
 
 // Schemas a managed host (Supabase, Neon, RDS) or an extension owns: the
 // statements naming only these are the host's, never the app's.

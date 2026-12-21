@@ -133,8 +133,10 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     expect(built.map((b) => b.relname)).toEqual(applied.map(nameOf).sort());
 
     // The `dba_observe` job (`GLOBAL-043` item 7, Tier 1) on the attached DB:
-    // its first tick keeps a baseline, the app's two hot lookups run, and the
-    // tick after the window records their proposals — no caller asks. Then
+    // its first tick keeps a baseline, the app's two hot lookups and its
+    // deployment writes run, and the tick after the window records their
+    // proposals — no caller asks: an index for each lookup, and a drop for each
+    // index of a touched table no query used (playbook kind 1, item 8). Then
     // verify after the window (items 4 and 7): applied through the verb, every
     // applied row is judged by the `dba_verify` job's `verifyDue`.
     const conn = deps.buildPostgresQuery();
@@ -146,10 +148,25 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
         ]);
       }
     };
+    let nextDeployment = 100_000;
+    const deploy = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        const tenant = 1 + (i % 100);
+        await conn.query("INSERT INTO deployments (id, tenant_id, region) VALUES ($1, $2, $3)", [
+          nextDeployment++,
+          tenant,
+          `r${tenant % 4}`,
+        ]);
+      }
+    };
+    // `idx_scan` reaches the view on the backend's next stats flush.
+    const flush = () => conn.query("SELECT pg_stat_force_next_flush()", []);
     const t0 = 1_000_000_000;
     expect(await observeDue(deps, t0)).toEqual([{ dbId: result.dbId, proposalIds: [] }]);
     await run(300, 0);
     await run(300, 1);
+    await deploy(300);
+    await flush();
     expect(await observeDue(deps, t0 + OBSERVE_WINDOW_SEC - 1)).toEqual([]); // inside the window
     const observeAt = performance.now();
     const [observed] = await observeDue(deps, t0 + OBSERVE_WINDOW_SEC);
@@ -158,9 +175,12 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     const tier1 = await listProposals(d1, result.dbId, "user_synth").then((ps) =>
       ps.filter((p) => tier1Ids.includes(p.id)),
     );
-    expect(tier1.map((p) => `${p.table}(${p.columns}) t${p.tier}`)).toEqual([
-      "posts(title) t1",
-      "users(email) t1",
+    expect(tier1.map((p) => `${p.kind} ${p.table}(${p.columns})`)).toEqual([
+      "create_index posts(title)",
+      "create_index users(email)",
+      "drop_index posts(published_at)",
+      "drop_index posts(author_id)",
+      "drop_index deployments(region)",
     ]);
     // biome-ignore lint/suspicious/noConsole: the observe reading belongs in the CI log
     console.log(
@@ -168,6 +188,7 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     );
     // The same lookups next window: their DDL is already in the ledger.
     await run(300, 0);
+    await flush();
     expect(await observeDue(deps, t0 + 2 * OBSERVE_WINDOW_SEC)).toEqual([
       { dbId: result.dbId, proposalIds: [] },
     ]);
@@ -183,15 +204,18 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     const nowSec = Math.floor(Date.now() / 1000);
     expect(await verifyDue(deps, nowSec)).toEqual([]); // inside the window: nothing due
 
-    // The window: users(email) runs as before; posts(title) regresses —
-    // injected, JIT forced on its runs (as in packages/db's KPI C test).
-    // Verify judges the counters, never the cause.
+    // The window: users(email) and the deployment writes run as before;
+    // posts(title) regresses — injected, JIT forced on its runs (as in
+    // packages/db's KPI C test). Verify judges the counters, never the cause:
+    // the posts drops revert on that read too, and the deployments one is
+    // kept on its writes.
     for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
       await conn.query(`SET ${knob} = 0`, []);
     }
     await run(30, 0);
     await conn.query("RESET ALL", []);
     await run(300, 1);
+    await deploy(300);
 
     const verifyAt = performance.now();
     const verdicts: Awaited<ReturnType<typeof verifyDue>> = [];
@@ -202,29 +226,44 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     const byId = new Map(verdicts.map((v) => [v.id, v.verification]));
     expect(verdicts).toHaveLength(applied.length + tier1.length);
     for (const p of applied) expect(byId.get(p.id)).toMatchObject({ verdict: "unmeasured" });
-    const title = byId.get(tier1Ids[0] as number);
-    const email = byId.get(tier1Ids[1] as number);
+    const [title, email, ...drops] = tier1Ids.map((id) => byId.get(id));
     expect(title).toMatchObject({ verdict: "revert" });
     expect(email).toMatchObject({ verdict: "keep" });
     if (email && "fingerprint" in email) expect(email.afterP95Ms).toBeLessThan(email.beforeP95Ms);
+    expect(drops.map((v) => v?.verdict)).toEqual(["revert", "revert", "keep"]);
     // biome-ignore lint/suspicious/noConsole: the verify reading belongs in the CI log
     console.log(
       `Verify after the window (synthetic, dba_verify job): ${verdicts.length}/${verdicts.length} applied rows judged with no caller (${verifyMs.toFixed(1)} ms each); KPI B ${JSON.stringify(email)}; KPI C 1/1 ${JSON.stringify(title)}`,
     );
+    // biome-ignore lint/suspicious/noConsole: the kind-1 reading belongs in the CI log
+    console.log(
+      `Kind 1 through the jobs (synthetic): 3 drops proposed by dba_observe, applied by the verb; dba_verify kept 1 on its writes ${JSON.stringify(drops[2])} and reverted 2 on the injected read regression ${JSON.stringify(drops[0])}`,
+    );
 
-    // The ledger says so, and the reverted index is gone from Postgres.
+    // The ledger says so; the reverted index is gone from Postgres, the
+    // reverted drops' indexes are back, and the kept drop's is gone.
     const { results: rows } = await d1
-      .prepare("SELECT id, status FROM dba_changes WHERE id IN (?, ?) ORDER BY id")
-      .bind(...tier1Ids)
-      .all<{ id: number; status: string }>();
-    expect(rows.map((r) => r.status)).toEqual(["reverted", "applied"]);
+      .prepare(`SELECT status FROM dba_changes WHERE id IN (${tier1Ids.join(",")}) ORDER BY id`)
+      .all<{ status: string }>();
+    expect(rows.map((r) => r.status)).toEqual([
+      "reverted",
+      "applied",
+      "reverted",
+      "reverted",
+      "applied",
+    ]);
     const check = postgres(target, { max: 1, onnotice: () => {} });
+    const names = tier1.map((p) =>
+      p.kind === "drop_index" ? p.index : nameOf(p as { ddl: string }),
+    );
     const left = (await check.unsafe(
-      "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = ANY($1) ORDER BY 1",
-      [tier1.map(nameOf)],
+      "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indisvalid AND c.relname = ANY($1) ORDER BY 1",
+      [names],
     )) as unknown as { relname: string }[];
     await check.end();
-    expect(left.map((b) => b.relname)).toEqual([nameOf(tier1[1] as { ddl: string })]);
+    expect(left.map((b) => b.relname)).toEqual(
+      [names[1], "posts_author_id_idx", "posts_published_at_hash_idx"].sort(),
+    );
   }, 60_000);
 });
 

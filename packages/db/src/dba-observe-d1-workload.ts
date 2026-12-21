@@ -18,7 +18,7 @@
 
 import { type D1BatchFn, type D1QueryInsight, D1RestError, d1Literal } from "./d1/rest.ts";
 import { covers, isInternal, rowidAlias } from "./dba-observe-d1.ts";
-import { createD1IndexProposal, type Proposal } from "./dba-proposal.ts";
+import { type CreateIndexProposal, createD1IndexProposal } from "./dba-proposal.ts";
 import { withObserveSpan } from "./dba-span.ts";
 import type { Row } from "./types.ts";
 
@@ -187,12 +187,12 @@ export function observeD1Workload(
   batch: D1BatchFn,
   insights: D1QueryInsight[],
   funnel: D1Tier1Funnel = newD1Tier1Funnel(),
-): Promise<Proposal[]> {
+): Promise<CreateIndexProposal[]> {
   return withObserveSpan(
     "observe_workload",
     "main",
     async (span) => {
-      const proposals = new Map<string, Proposal>();
+      const proposals = new Map<string, CreateIndexProposal>();
       try {
         await propose(batch, insights, funnel, proposals);
       } finally {
@@ -213,7 +213,7 @@ async function propose(
   batch: D1BatchFn,
   insights: D1QueryInsight[],
   funnel: D1Tier1Funnel,
-  proposals: Map<string, Proposal>,
+  proposals: Map<string, CreateIndexProposal>,
 ): Promise<void> {
   const all = d1WorkloadCandidates(insights, funnel);
   for (const { insight } of all.slice(MAX_QUERIES)) note(funnel, "capped", insight);

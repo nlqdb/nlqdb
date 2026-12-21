@@ -1,10 +1,12 @@
 // The scheduled Tier 1 observer (`GLOBAL-043` item 7): the `dba_observe` job
 // reads each attached DB's workload for the window since its last observe and
-// records the window's `create_index` proposals in the ledger — `proposed`,
-// like the attach door's Tier 0 rows, waiting on a verb. No caller asks.
+// records the window's proposals in the ledger — `proposed`, like the attach
+// door's Tier 0 rows, waiting on a verb. No caller asks.
 //
 // Postgres: `pg_stat_statements` counters diffed against the snapshot kept last
-// time, so the first read only keeps a baseline. D1: Cloudflare already keeps
+// time, so the first read only keeps a baseline; the indexes' `idx_scan`
+// counts ride beside it, and an index none of the window used is a
+// `drop_index` (playbook kind 1, item 8). D1: Cloudflare already keeps
 // the query insights (31 days), so the first read proposes from the day before
 // the attach; `observe_from` keeps the ISO hour the next window starts at.
 // A proposal whose DDL the DB already has a ledger row for — proposed,
@@ -12,12 +14,15 @@
 // re-proposed.
 
 import {
+  type IndexScanSnapshot,
   observeD1Workload,
   observePostgresWorkload,
+  observeUnusedIndexes,
   type Proposal,
   readD1QueryInsights,
   type StatementCounters,
   type StatementSnapshot,
+  snapshotIndexScans,
   snapshotPostgresStatements,
   statementWindow,
 } from "@nlqdb/db";
@@ -44,6 +49,18 @@ type Baseline = Record<
   string,
   [calls: number, totalMs: number, sumSquaresMs: number, rows?: number]
 >;
+
+// The statements' baseline and the droppable indexes' scan counts by oid. A
+// baseline kept before the counts rode beside it is the bare statements one:
+// that window proposes no drop, as there is no start to diff.
+type PostgresBaseline = { statements: Baseline; indexScans: Record<string, number> };
+
+const readBaseline = (json: string): Partial<PostgresBaseline> => {
+  const kept = JSON.parse(json) as PostgresBaseline | Baseline;
+  return "statements" in kept && !Array.isArray(kept["statements"])
+    ? (kept as PostgresBaseline)
+    : { statements: kept as Baseline };
+};
 
 const toBaseline = (s: StatementSnapshot): Baseline =>
   Object.fromEntries([...s].map(([fp, c]) => [fp, [c.calls, c.totalMs, c.sumSquaresMs, c.rows]]));
@@ -124,10 +141,20 @@ type Observed = { next: string; proposals: Proposal[] };
 async function observePostgres(deps: DecideDeps, row: DueRow): Promise<Observed> {
   return onAttached(deps, row, async (query) => {
     const snapshot = await snapshotPostgresStatements(query, "public");
-    const next = JSON.stringify(toBaseline(snapshot));
+    const indexScans = await snapshotIndexScans(query, "public");
+    const next = JSON.stringify({
+      statements: toBaseline(snapshot),
+      indexScans: Object.fromEntries(indexScans),
+    } satisfies PostgresBaseline);
     if (!row.observeFrom) return { next, proposals: [] };
-    const window = statementWindow(fromBaseline(JSON.parse(row.observeFrom)), snapshot);
-    return { next, proposals: await observePostgresWorkload(query, "public", window) };
+    const before = readBaseline(row.observeFrom);
+    const window = statementWindow(fromBaseline(before.statements ?? {}), snapshot);
+    const creates = await observePostgresWorkload(query, "public", window);
+    const scansBefore: IndexScanSnapshot = new Map(Object.entries(before.indexScans ?? {}));
+    const drops = before.indexScans
+      ? await observeUnusedIndexes(query, "public", scansBefore, window)
+      : [];
+    return { next, proposals: [...creates, ...drops] };
   });
 }
 

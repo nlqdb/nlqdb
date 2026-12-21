@@ -14,10 +14,11 @@
 // sealed token triple; no counters are kept: Cloudflare keeps the query
 // insights, so verify reads the hours after the apply (`verifyD1Applied`).
 //
-// A Postgres apply also keeps its fingerprint's cumulative counters
-// (`verify_from`); `verifyDue` (the `dba_verify` job) diffs them against a
-// fresh read once the window has passed — the p95 re-read and auto-revert,
-// `verifyApplied`.
+// A Postgres apply also keeps the cumulative counters of the fingerprints its
+// verify judges (`verify_from`, by fingerprint: a `create_index`'s one, a
+// `drop_index`'s table reads and writes); `verifyDue` (the `dba_verify` job)
+// diffs them against a fresh read once the window has passed — the p95 re-read
+// and auto-revert, `verifyApplied`.
 
 import {
   applyD1Proposal,
@@ -130,7 +131,7 @@ export async function decideProposal(deps: DecideDeps, args: DecideArgs): Promis
   }
 
   if (args.verb === "apply") {
-    let from: StatementCounters | null;
+    let from: VerifyFrom | null;
     try {
       from = await applyOn(deps, row, proposal);
     } catch (cause) {
@@ -203,28 +204,37 @@ export async function attachedD1(deps: DecideDeps, row: { dbId: string; blob: st
   return { target, batch: (deps.buildD1Batch ?? d1RestBatch)(target) };
 }
 
-// Runs the proposal's DDL, then reads its fingerprint's counters — the start
-// of the verify window. Null when it names no fingerprint (catalog tier), the
-// DB is a D1, or `pg_stat_statements` can't be read: the apply stands, verify
-// says unmeasured.
-async function applyOn(
-  deps: DecideDeps,
-  row: Row,
-  proposal: Proposal,
-): Promise<StatementCounters | null> {
+// Each judged fingerprint's counters at apply: the start of its verify window.
+type VerifyFrom = Record<string, StatementCounters>;
+
+// The fingerprints verify judges the proposal on.
+function judgedFingerprints(proposal: Proposal): string[] {
+  if (proposal.kind === "drop_index") {
+    return [...proposal.evidence.reads, ...proposal.evidence.writes].map((w) => w.fingerprint);
+  }
+  const fingerprint = proposal.evidence.workload?.fingerprint;
+  return fingerprint ? [fingerprint] : [];
+}
+
+// Runs the proposal's DDL, then reads its judged fingerprints' counters. Null
+// when it names none (catalog tier), the DB is a D1, or `pg_stat_statements`
+// can't be read: the apply stands, verify says unmeasured.
+async function applyOn(deps: DecideDeps, row: Row, proposal: Proposal): Promise<VerifyFrom | null> {
   if (row.engine === "d1") {
+    if (proposal.kind !== "create_index") throw new Error(`no D1 apply for ${proposal.kind}`);
     await applyD1Proposal((await attachedD1(deps, row)).batch, proposal);
     return null;
   }
   return onAttached(deps, row, async (query) => {
     await applyProposal(query, proposal);
-    const fingerprint = proposal.evidence.workload?.fingerprint;
-    if (!fingerprint) return null;
+    const fingerprints = judgedFingerprints(proposal);
+    if (!fingerprints.length) return null;
     const snapshot = await snapshotPostgresStatements(query, proposal.schema).catch(() => null);
     if (!snapshot) return null;
     // Not run since the last stats reset: the window counts from zero.
-    return (
-      snapshot.get(fingerprint) ?? { query: "", calls: 0, totalMs: 0, sumSquaresMs: 0, rows: 0 }
+    const zero = { query: "", calls: 0, totalMs: 0, sumSquaresMs: 0, rows: 0 };
+    return Object.fromEntries(
+      fingerprints.map((fp) => [fp, { ...(snapshot.get(fp) ?? zero), query: "" }]),
     );
   });
 }
@@ -301,18 +311,27 @@ export async function verifyDue(
 
 async function verifyRow(deps: DecideDeps, row: DueRow): Promise<Verification> {
   const proposal = JSON.parse(row.proposal) as Proposal;
-  const fingerprint = proposal.evidence.workload?.fingerprint;
-  if (!fingerprint) return judgeApplied(proposal, []);
+  const fingerprints = judgedFingerprints(proposal);
+  if (proposal.kind === "create_index" && !fingerprints.length) return judgeApplied(proposal, []);
   if (!row.verifyFrom) {
     return { verdict: "unmeasured", reason: "no counters kept at apply" };
   }
   if (!deps.kek) throw new Error("sealing unconfigured");
   await validate(row.id, proposal, "postgres");
-  // Counters kept before `rows` was counted read it as 0; verify judges p95 only.
-  const from: StatementCounters = { rows: 0, ...JSON.parse(row.verifyFrom) };
+  const kept = JSON.parse(row.verifyFrom) as VerifyFrom | StatementCounters;
+  // A `create_index` applied before `verify_from` was keyed kept its one
+  // fingerprint's counters bare, some before `rows` was counted (read as 0;
+  // verify judges p95 only).
+  const from = ("calls" in kept ? { [fingerprints[0] as string]: kept } : kept) as VerifyFrom;
+  const before = new Map(
+    Object.entries(from).map(([fp, c]): [string, StatementCounters] => [
+      fp,
+      { ...c, rows: c.rows ?? 0 },
+    ]),
+  );
   return onAttached(deps, row, async (query) => {
     const window = statementWindow(
-      new Map([[fingerprint, from]]),
+      before,
       await snapshotPostgresStatements(query, proposal.schema),
     );
     return verifyApplied(query, proposal, window);
@@ -325,6 +344,7 @@ async function verifyRow(deps: DecideDeps, row: DueRow): Promise<Verification> {
 // names no query text, so it is judged without a request.
 async function verifyD1Row(deps: DecideDeps, row: DueRow, nowSec: number): Promise<Verification> {
   const proposal = JSON.parse(row.proposal) as Proposal;
+  if (proposal.kind !== "create_index") throw new Error(`no D1 verify for ${proposal.kind}`);
   if (!proposal.evidence.d1Workload) return judgeD1Applied(proposal, []);
   if (!deps.kek) throw new Error("sealing unconfigured");
   await validate(row.id, proposal, "d1");

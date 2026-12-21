@@ -35,7 +35,9 @@ export function describeChange(
       ? `Created table ${c.table}`
       : c.kind === "add_column"
         ? `Added a column to ${c.table}`
-        : `Indexed a key on ${c.table}`;
+        : c.kind === "drop_index"
+          ? `Dropped an unused index on ${c.table}`
+          : `Indexed a key on ${c.table}`;
   const from =
     c.origin === "insert" ? "insert()" : c.origin === "ask" ? "a chat write" : "an attach proposal";
   return `${what} — from ${from}`;

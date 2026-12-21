@@ -36,6 +36,9 @@ describe("describeChange", () => {
     expect(
       describeChange({ kind: "create_index", table: "servers", origin: "ask", ...applied }),
     ).toBe("Indexed a key on servers — from a chat write");
+    expect(
+      describeChange({ kind: "drop_index", table: "posts", origin: "attach", ...applied }),
+    ).toBe("Dropped an unused index on posts — from an attach proposal");
   });
 
   it("never reads an attach proposal as a committed change", () => {

@@ -8,7 +8,12 @@
 // inverse is the one stored on the proposal, never re-derived.
 
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
-import type { DropIndexProposal, Proposal, WorkloadEvidence } from "./dba-proposal.ts";
+import type {
+  CreateIndexProposal,
+  DropIndexProposal,
+  Proposal,
+  WorkloadEvidence,
+} from "./dba-proposal.ts";
 import { withDbaSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
 
@@ -39,7 +44,10 @@ export type D1Verification =
 export type Verification = PostgresVerification | D1Verification;
 
 // Pure: the verdict for an applied proposal over the window after its apply.
-export function judgeApplied(proposal: Proposal, after: FingerprintWindow[]): PostgresVerification {
+export function judgeApplied(
+  proposal: CreateIndexProposal,
+  after: FingerprintWindow[],
+): PostgresVerification {
   const target = proposal.evidence.workload;
   if (!target) return { verdict: "unmeasured", reason: "no fingerprint (catalog tier)" };
   const now = after.find((w) => w.fingerprint === target.fingerprint);
@@ -92,10 +100,7 @@ export function judgeDropped(
 // isn't this apply's to drop. A failed drop is only rethrown: the index is
 // still there (at worst marked invalid, which a retried drop clears), so
 // building it again would fail on its taken name.
-export function applyProposal(
-  query: PostgresQueryFn,
-  proposal: Proposal | DropIndexProposal,
-): Promise<void> {
+export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promise<void> {
   return withDbaSpan("db.apply", `apply_${proposal.kind}`, proposal.schema, async () => {
     try {
       await query(proposal.ddl, []);
@@ -108,10 +113,18 @@ export function applyProposal(
 }
 
 // Judges an applied proposal and, on a regression, runs its inverse before
-// returning — the revert is part of verify, so no caller can skip it.
+// returning — the revert is part of verify, so no caller can skip it. A drop's
+// inverse is a `CONCURRENTLY` rebuild: one that fails past its catalog entry
+// leaves an invalid index under the name, so its drop clears it before the
+// error is rethrown — else the `dba_verify` job's retry would hit the taken
+// name (42P07) forever. Only an index the catalog marks invalid is dropped: a
+// rebuild that failed before its name check (a lock timeout, a lost
+// connection) may find a valid index the app made since, never nlqdb's to
+// drop. A 42P07 is an index nlqdb didn't build — invalid too while the app's
+// own `CONCURRENTLY` build runs: never dropped.
 export function verifyApplied(
   query: PostgresQueryFn,
-  proposal: Proposal | DropIndexProposal,
+  proposal: Proposal,
   after: FingerprintWindow[],
 ): Promise<PostgresVerification> {
   return withDbaSpan("db.verify", `verify_${proposal.kind}`, proposal.schema, async (span) => {
@@ -120,7 +133,30 @@ export function verifyApplied(
         ? judgeDropped(proposal, after)
         : judgeApplied(proposal, after);
     span.setAttribute("nlqdb.dba.verdict", v.verdict);
-    if (v.verdict === "revert") await query(proposal.inverse, []);
+    if (v.verdict !== "revert") return v;
+    try {
+      await query(proposal.inverse, []);
+    } catch (err) {
+      const taken = (err as { code?: unknown }).code === "42P07";
+      if (proposal.kind === "drop_index" && !taken) {
+        await clearInvalidIndex(query, proposal).catch(() => {});
+      }
+      throw err;
+    }
     return v;
   });
+}
+
+// A failed rebuild's leftover: the index under the drop's name, if the catalog
+// marks it invalid. None (the build failed before its catalog entry) or a
+// valid one is left as it is.
+const INVALID_INDEX_SQL = `
+SELECT 1 FROM pg_catalog.pg_index i
+JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relname = $2 AND NOT i.indisvalid`;
+
+async function clearInvalidIndex(query: PostgresQueryFn, proposal: DropIndexProposal) {
+  const { rows } = await query(INVALID_INDEX_SQL, [proposal.schema, proposal.index]);
+  if (rows.length) await query(proposal.ddl, []);
 }

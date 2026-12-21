@@ -14,10 +14,10 @@
 
 import {
   applyProposal,
+  type CreateIndexProposal,
   type FingerprintWindow,
   judgeApplied,
   type PostgresQueryFn,
-  type Proposal,
   type StatementCounters,
   snapshotPostgresStatements,
   statementWindow,
@@ -31,7 +31,7 @@ const NOTE_PREFIX = "nlqdb spike apply: ";
 export type SpikeNote = {
   appliedAt: number;
   verifyFrom: Omit<StatementCounters, "query">;
-  proposal: Proposal;
+  proposal: CreateIndexProposal;
   verification?: Verification;
 };
 
@@ -87,8 +87,8 @@ const RESET = ["RESET statement_timeout", "RESET lock_timeout"];
 
 // The heaviest Tier 1 proposal by its fingerprint's total time; Tier 0 names
 // no fingerprint, so it has no before/after to measure.
-export function pickProposal(proposals: Proposal[]): Proposal | null {
-  const weight = (p: Proposal) =>
+export function pickProposal(proposals: CreateIndexProposal[]): CreateIndexProposal | null {
+  const weight = (p: CreateIndexProposal) =>
     (p.evidence.workload?.calls ?? 0) * (p.evidence.workload?.meanMs ?? 0);
   return (
     proposals
@@ -100,7 +100,7 @@ export function pickProposal(proposals: Proposal[]): Proposal | null {
 // `query` must be able to write (DDL, `COMMENT`): open it without `readOnly`.
 export async function spikeApplyStep(
   query: PostgresQueryFn,
-  proposals: Proposal[],
+  proposals: CreateIndexProposal[],
   nowSec: number,
   limits: SpikeLimits = DEFAULT_LIMITS,
 ): Promise<SpikeStep> {
@@ -144,7 +144,7 @@ export async function spikeApplyStep(
 
 async function apply(
   query: PostgresQueryFn,
-  proposal: Proposal,
+  proposal: CreateIndexProposal,
   nowSec: number,
 ): Promise<SpikeNote> {
   await applyProposal(query, proposal);
@@ -173,7 +173,7 @@ async function apply(
 
 // `COMMENT` takes no bind parameters: the server quotes the identifiers and
 // the literal (`format`'s `%I` / `%L`).
-async function writeNote(query: PostgresQueryFn, proposal: Proposal, note: SpikeNote) {
+async function writeNote(query: PostgresQueryFn, proposal: CreateIndexProposal, note: SpikeNote) {
   const { rows } = await query(
     "SELECT format('COMMENT ON INDEX %I.%I IS %L', $1::text, $2::text, $3::text) AS ddl",
     [proposal.schema, indexNameOf(proposal), NOTE_PREFIX + JSON.stringify(note)],
@@ -182,7 +182,7 @@ async function writeNote(query: PostgresQueryFn, proposal: Proposal, note: Spike
 }
 
 // The name `createIndexProposal` rendered into the DDL.
-function indexNameOf(proposal: Proposal): string {
+function indexNameOf(proposal: CreateIndexProposal): string {
   const quoted = /^CREATE INDEX CONCURRENTLY "((?:[^"]|"")+)"/.exec(proposal.ddl)?.[1];
   if (!quoted) throw new Error("not a Postgres create_index proposal");
   return quoted.replaceAll('""', '"');
