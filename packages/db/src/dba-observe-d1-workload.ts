@@ -92,7 +92,7 @@ function equalityFilter(query: string): Filter | ShapeSkip {
 
 // D1's analytics clip a query text at this many characters (seen on rateme12,
 // run 293): a clipped text can't plan, and its cut can drop filter terms.
-const CLIPPED_LENGTH = 4095;
+export const CLIPPED_LENGTH = 4095;
 
 // Where each of the window's query texts left Tier 1, as texts and their
 // total rows read — the D1 twin of `Tier1Funnel`; the rateme12 CI log prints
@@ -136,6 +136,33 @@ const note = (funnel: D1Tier1Funnel, stage: D1Tier1Stage, insight: D1QueryInsigh
   funnel[stage].texts++;
   funnel[stage].rowsRead += insight.totalRowsRead;
 };
+
+// Each query text's `EXPLAIN QUERY PLAN` rows, or `null` for one that doesn't
+// prepare (a dropped table or column). One request for every plan; a failing
+// one (D1 runs a request as one transaction) sends each plan alone so the rest
+// still count. A request failure that isn't a plan's throws.
+export async function planEach(batch: D1BatchFn, queries: string[]): Promise<(Row[] | null)[]> {
+  if (queries.length === 0) return [];
+  const plans = queries.map((q) => `EXPLAIN QUERY PLAN ${unbound(q)}`);
+  try {
+    return await batch(plans);
+  } catch (err) {
+    if (!isSqlError(err)) throw err;
+  }
+  const planned: (Row[] | null)[] = [];
+  for (const plan of plans) {
+    planned.push(
+      await batch([plan]).then(
+        ([rows]) => rows ?? [],
+        (e) => {
+          if (!isSqlError(e)) throw e;
+          return null;
+        },
+      ),
+    );
+  }
+  return planned;
+}
 
 // `?` / `?NNN` outside string literals → `NULL`.
 const unbound = (query: string): string =>
@@ -220,27 +247,10 @@ async function propose(
   const candidates = all.slice(0, MAX_QUERIES);
   if (candidates.length === 0) return;
 
-  // One request for every plan; a failing one (D1 runs a request as one
-  // transaction) sends each plan alone so the rest still count.
-  const plans = candidates.map((c) => `EXPLAIN QUERY PLAN ${unbound(c.insight.query)}`);
-  let planned: (Row[] | null)[];
-  try {
-    planned = await batch(plans);
-  } catch (err) {
-    if (!isSqlError(err)) throw err;
-    planned = [];
-    for (const plan of plans) {
-      planned.push(
-        await batch([plan]).then(
-          ([rows]) => rows ?? [],
-          (e) => {
-            if (!isSqlError(e)) throw e;
-            return null;
-          },
-        ),
-      );
-    }
-  }
+  const planned = await planEach(
+    batch,
+    candidates.map((c) => c.insight.query),
+  );
   // Each planned text's targets: its scanned app tables and their keys.
   const targeted = candidates.flatMap(({ insight, filter }, i) => {
     const plan = planned[i];

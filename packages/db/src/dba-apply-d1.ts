@@ -13,9 +13,18 @@
 
 import type { D1BatchFn, D1QueryInsight } from "./d1/rest.ts";
 import { type D1Verification, REGRESSION_BOUND } from "./dba-apply-postgres.ts";
-import { type CreateIndexProposal, createD1IndexProposal, type Proposal } from "./dba-proposal.ts";
+import {
+  type CreateIndexProposal,
+  createD1IndexProposal,
+  type D1QueryEvidence,
+  type DropIndexProposal,
+  type Proposal,
+} from "./dba-proposal.ts";
 import { withDbaSpan } from "./dba-span.ts";
 
+// The verbs' gate: a `create_index` only, until the jobs carry D1's
+// `drop_index` (`observeD1UnusedIndexes`) — the next slice re-renders its
+// DDL here too.
 export function isD1ProposalDdl(p: Proposal): boolean {
   if (p.kind !== "create_index" || p.schema !== "main" || p.columns.length === 0) return false;
   if (/^(sqlite_|_cf_)/i.test(p.table)) return false;
@@ -23,13 +32,16 @@ export function isD1ProposalDdl(p: Proposal): boolean {
   return p.ddl === want.ddl && p.inverse === want.inverse;
 }
 
-export function applyD1Proposal(batch: D1BatchFn, proposal: CreateIndexProposal): Promise<void> {
+// A drop needs no `PRAGMA optimize`: no plan gains an index to cost.
+export function applyD1Proposal(batch: D1BatchFn, proposal: Proposal): Promise<void> {
   return withDbaSpan(
     "db.apply",
     `apply_${proposal.kind}`,
     proposal.schema,
     async () => {
-      await batch([proposal.ddl, "PRAGMA optimize"]);
+      await batch(
+        proposal.kind === "drop_index" ? [proposal.ddl] : [proposal.ddl, "PRAGMA optimize"],
+      );
     },
     "sqlite",
   );
@@ -60,11 +72,50 @@ export function judgeD1Applied(
   };
 }
 
+// Pure: a D1 `drop_index` verdict — `judgeDropped`'s twin on query texts. Any
+// read of its table that reran reading more than 10 % more rows per run
+// reverts (the worst is reported): a lost index shows as a scan, in the rows
+// D1 bills, where mean time carries the platform's jitter. Otherwise it is
+// kept on its heaviest write — the rows written per run it saved — or, with
+// no write rerun, its heaviest read.
+export function judgeD1Dropped(
+  proposal: DropIndexProposal,
+  after: D1QueryInsight[],
+): D1Verification {
+  const now = new Map(after.map((i) => [i.query, i]));
+  const rerun = (side: D1QueryEvidence[] = []) =>
+    side
+      .flatMap((b) => {
+        const a = now.get(b.query);
+        return a ? [{ b, a }] : [];
+      })
+      .sort((x, y) => y.a.calls - x.a.calls);
+  const reads = rerun(proposal.evidence.d1Workload?.reads);
+  const ratio = ({ a, b }: (typeof reads)[number]) => a.rowsRead / Math.max(b.rowsRead, 1);
+  const worst = reads
+    .filter((r) => r.a.rowsRead > r.b.rowsRead * REGRESSION_BOUND)
+    .sort((x, y) => ratio(y) - ratio(x))[0];
+  const shown = worst ?? rerun(proposal.evidence.d1Workload?.writes)[0] ?? reads[0];
+  if (!shown) return { verdict: "unmeasured", reason: "no query on its table ran in both windows" };
+  return {
+    verdict: worst ? "revert" : "keep",
+    query: shown.b.query,
+    beforeMeanMs: shown.b.meanMs,
+    afterMeanMs: shown.a.meanMs,
+    beforeRowsRead: shown.b.rowsRead,
+    afterRowsRead: shown.a.rowsRead,
+    beforeRowsWritten: shown.b.rowsWritten,
+    afterRowsWritten: shown.a.rowsWritten,
+  };
+}
+
 // The D1 twin of `verifyApplied`: judges, and on a regression runs the stored
-// inverse before returning, so no caller can skip the revert.
+// inverse before returning, so no caller can skip the revert. A drop's revert
+// rebuilds the index and re-runs `PRAGMA optimize` in the same transaction,
+// so the planner costs it again.
 export function verifyD1Applied(
   batch: D1BatchFn,
-  proposal: CreateIndexProposal,
+  proposal: Proposal,
   after: D1QueryInsight[],
 ): Promise<D1Verification> {
   return withDbaSpan(
@@ -72,9 +123,12 @@ export function verifyD1Applied(
     `verify_${proposal.kind}`,
     proposal.schema,
     async (span) => {
-      const v = judgeD1Applied(proposal, after);
+      const drop = proposal.kind === "drop_index";
+      const v = drop ? judgeD1Dropped(proposal, after) : judgeD1Applied(proposal, after);
       span.setAttribute("nlqdb.dba.verdict", v.verdict);
-      if (v.verdict === "revert") await batch([proposal.inverse]);
+      if (v.verdict === "revert") {
+        await batch(drop ? [proposal.inverse, "PRAGMA optimize"] : [proposal.inverse]);
+      }
       return v;
     },
     "sqlite",

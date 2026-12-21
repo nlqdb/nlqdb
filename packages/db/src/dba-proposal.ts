@@ -5,7 +5,7 @@
 // `kind` is the discriminant of one union (`SK-MIGRATE-003`); adding a kind is
 // a union member, a compiler arm and an inverse — nothing else.
 // `createIndexProposal` renders Postgres DDL, `createD1IndexProposal` SQLite's;
-// `dropIndexProposal` is Postgres only until D1 reads index use.
+// `dropIndexProposal` renders Postgres's drop, `dropD1IndexProposal` SQLite's.
 
 import { quoteIdent } from "./render-byo-postgres.ts";
 
@@ -67,9 +67,22 @@ export type DropIndexProposal = {
     tableBytes: number;
     indexBytes: number;
     // The table's fingerprints in the window: reads guard, writes gain.
+    // Empty on D1, whose window is query texts (`d1Workload`).
     reads: WorkloadEvidence[];
     writes: WorkloadEvidence[];
+    d1Workload?: { reads: D1QueryEvidence[]; writes: D1QueryEvidence[] };
   };
+};
+
+// One D1 query text as a window saw it, per run: D1 bills rows read and rows
+// written — an index adds one written row per indexed write — and keeps no
+// percentile.
+export type D1QueryEvidence = {
+  query: string;
+  calls: number;
+  meanMs: number;
+  rowsRead: number;
+  rowsWritten: number;
 };
 
 // The ledger's union.
@@ -155,5 +168,26 @@ export function dropIndexProposal(
     ...rest,
     ddl: `DROP INDEX CONCURRENTLY ${quoteIdent(p.schema)}.${quoteIdent(p.index)}`,
     inverse: indexDef.replace(/^CREATE INDEX /, "CREATE INDEX CONCURRENTLY "),
+  };
+}
+
+// D1's drop: SQLite has no `CONCURRENTLY`, and the inverse is the index's own
+// `sqlite_master.sql` — collations and sort orders too — which SQLite
+// stores as `CREATE INDEX <name> …` however it was written. No `IF EXISTS` on
+// the drop, as on Postgres.
+export function dropD1IndexProposal(
+  p: Omit<DropIndexProposal, "kind" | "tier" | "schema" | "ddl" | "inverse"> & {
+    indexSql: string;
+  },
+): DropIndexProposal {
+  const { indexSql, ...rest } = p;
+  if (!/^CREATE INDEX /.test(indexSql)) throw new Error(`not a plain index: ${p.index}`);
+  return {
+    kind: "drop_index",
+    tier: 1,
+    ...rest,
+    schema: "main",
+    ddl: `DROP INDEX ${quoteIdent(p.index)}`,
+    inverse: indexSql,
   };
 }
