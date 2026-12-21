@@ -165,3 +165,22 @@ describe("applyProposal on a drop", () => {
     expect(ran).toEqual([p.ddl]);
   });
 });
+
+describe("verifyApplied on a drop", () => {
+  const p = drop([seen("r", 2)], []);
+  const regressed = [window("r", 5)];
+  // Throws on the rebuild, the revert's first statement.
+  const failing = (code: string) => recorder(Object.assign(new Error("rebuild"), { code }));
+
+  it("clears a failed rebuild's invalid index so a retry can build it, then rethrows", async () => {
+    const { ran, query } = failing("57014");
+    await expect(verifyApplied(query, p, regressed)).rejects.toThrow("rebuild");
+    expect(ran).toEqual([p.inverse, p.ddl]);
+  });
+
+  it("never drops an index under a name it didn't rebuild", async () => {
+    const { ran, query } = failing("42P07");
+    await expect(verifyApplied(query, p, regressed)).rejects.toThrow("rebuild");
+    expect(ran).toEqual([p.inverse]);
+  });
+});

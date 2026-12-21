@@ -113,7 +113,11 @@ export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promi
 }
 
 // Judges an applied proposal and, on a regression, runs its inverse before
-// returning — the revert is part of verify, so no caller can skip it.
+// returning — the revert is part of verify, so no caller can skip it. A drop's
+// inverse is a `CONCURRENTLY` rebuild: one that fails leaves an invalid index
+// under the name, so its drop clears it before the error is rethrown — else
+// the `dba_verify` job's retry would hit the taken name (42P07) forever. A
+// 42P07 itself is an index nlqdb didn't build: never dropped.
 export function verifyApplied(
   query: PostgresQueryFn,
   proposal: Proposal,
@@ -125,7 +129,15 @@ export function verifyApplied(
         ? judgeDropped(proposal, after)
         : judgeApplied(proposal, after);
     span.setAttribute("nlqdb.dba.verdict", v.verdict);
-    if (v.verdict === "revert") await query(proposal.inverse, []);
+    if (v.verdict !== "revert") return v;
+    try {
+      await query(proposal.inverse, []);
+    } catch (err) {
+      const taken = (err as { code?: unknown }).code === "42P07";
+      // No leftover when the build failed before its catalog entry (42704).
+      if (proposal.kind === "drop_index" && !taken) await query(proposal.ddl, []).catch(() => {});
+      throw err;
+    }
     return v;
   });
 }
