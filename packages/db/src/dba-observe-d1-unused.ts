@@ -15,9 +15,12 @@
 // a view or trigger names (their reads plan only inside other statements),
 // and an index on a table that no window text names (verify could judge
 // nothing) or that a text naming it hides from the plan: clipped by the
-// analytics, a second statement, or one that doesn't prepare. The window is
-// the analytics' heaviest 100 texts, so a light query that needs the index
-// can go unseen — its read is what a revert restores.
+// analytics, a second statement, one that doesn't prepare, or a `LIKE ?` /
+// `GLOB ?` (SQLite plans a bound prefix pattern as an index range, a NULL as
+// a scan). A clipped text can name the table past its cut, so every drop also
+// guards on the clipped texts that don't name its table. The window is the
+// analytics' heaviest 100 texts, so a light query that needs the index can go
+// unseen.
 
 import { type D1BatchFn, type D1QueryInsight, d1Literal } from "./d1/rest.ts";
 import { covers, isInternal } from "./dba-observe-d1.ts";
@@ -115,13 +118,16 @@ export function observeD1UnusedIndexes(
       const onTables = [...new Set(droppable.map((d) => d.table))];
       const named = insights.filter((i) => onTables.some((t) => names(i.query, t)));
       const plannable = (q: string) =>
-        q.length < CLIPPED_LENGTH && !q.replace(/;\s*$/, "").includes(";");
+        q.length < CLIPPED_LENGTH &&
+        !q.replace(/;\s*$/, "").includes(";") &&
+        !/\b(?:LIKE|GLOB)\s+\?/i.test(literalFree(q));
       const toPlan = named.filter((i) => plannable(i.query));
       const plans = await planEach(
         batch,
         toPlan.map((i) => i.query),
       );
       const details = plans.flatMap((rows) => (rows ?? []).map((r) => String(r["detail"])));
+      const clipped = insights.filter((i) => i.query.length >= CLIPPED_LENGTH);
       const blind = [
         ...named.filter((i) => !plannable(i.query)),
         ...toPlan.filter((_, i) => plans[i] === null),
@@ -140,6 +146,9 @@ export function observeD1UnusedIndexes(
         const writes = onTable.filter((i) => WRITE.test(i.query));
         const reads = onTable.filter((i) => READ.test(i.query));
         if (writes.length + reads.length === 0) return [];
+        const guards = [...reads, ...clipped.filter((i) => !names(i.query, d.table))].sort(
+          (a, b) => b.calls - a.calls,
+        );
         const writeCalls = writes.reduce((n, w) => n + w.calls, 0);
         return [
           dropD1IndexProposal({
@@ -156,7 +165,7 @@ export function observeD1UnusedIndexes(
               reads: [],
               writes: [],
               d1Workload: {
-                reads: reads.slice(0, MAX_EVIDENCE).map(evidence),
+                reads: guards.slice(0, MAX_EVIDENCE).map(evidence),
                 writes: writes.slice(0, MAX_EVIDENCE).map(evidence),
               },
             },

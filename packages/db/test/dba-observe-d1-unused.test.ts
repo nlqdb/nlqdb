@@ -42,6 +42,8 @@ CREATE INDEX notes_body_idx ON notes (body);
 CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT);
 CREATE INDEX tags_name_idx ON tags (name);
 CREATE VIEW tag_names AS SELECT name FROM tags;
+CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT);
+CREATE INDEX people_name_idx ON people (name);
 INSERT INTO users (email) VALUES ('a@x'), ('b@x'), ('c@x');
 INSERT INTO posts (user_id, region, title, body) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) SELECT 1 + i % 3, 'eu', 't' || i, 'b' FROM n;
 `;
@@ -107,6 +109,16 @@ const blindTexts: D1QueryInsight[] = [
     rowsWritten: 0,
     totalRowsRead: 5,
   },
+  // A bound prefix pattern searches the index; the NULL-bound plan scans.
+  {
+    query: "SELECT id FROM people WHERE name GLOB ?",
+    calls: 5,
+    meanMs: 0,
+    rowsRead: 1,
+    rowsReturned: 1,
+    rowsWritten: 0,
+    totalRowsRead: 5,
+  },
   {
     query: "INSERT INTO tags (name) VALUES (?)",
     calls: 5,
@@ -137,7 +149,7 @@ describe("observeD1UnusedIndexes → apply → verify on a local D1", () => {
 
     // Not the FK's index, the one the read uses, the expression index, the
     // partial one (its use hangs on bound values), a table a blind text
-    // names, one no text names, or one a view reads.
+    // names (a `GLOB ?` among them), one no text names, or one a view reads.
     expect(proposals.map((p) => [p.table, p.index, p.columns])).toEqual([
       ["posts", "posts_region_idx", ["region"]],
       ["posts", "posts_region_title_idx", ["region", "title"]],
@@ -147,7 +159,11 @@ describe("observeD1UnusedIndexes → apply → verify on a local D1", () => {
     expect(region.ddl).toBe('DROP INDEX "posts_region_idx"');
     expect(composite.inverse).toBe(original["posts_region_title_idx"]);
     expect(composite.evidence.d1Workload?.writes.map((w) => w.query)).toEqual([INSERT]);
-    expect(composite.evidence.d1Workload?.reads.map((w) => w.query)).toEqual([READ]);
+    // The clipped logs text guards posts too: its cut can hide a posts read.
+    expect(composite.evidence.d1Workload?.reads.map((w) => w.query)).toEqual([
+      READ,
+      blindTexts[1]?.query,
+    ]);
     // The verbs refuse a D1 drop until the jobs carry it.
     expect(isD1ProposalDdl(region)).toBe(false);
 
