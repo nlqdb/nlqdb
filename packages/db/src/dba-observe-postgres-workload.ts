@@ -21,7 +21,7 @@
 // storage, realtime, its dashboard), and they would spend the per-observe
 // EXPLAIN budget on tables nlqdb never proposes for.
 
-import { createIndexProposal, type Proposal } from "./dba-proposal.ts";
+import { type CreateIndexProposal, createIndexProposal } from "./dba-proposal.ts";
 import { withDbaSpan, withObserveSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
 
@@ -359,7 +359,7 @@ WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'r'`;
 
 // Whether `p`'s index serves `scan` as the table check reads an existing one:
 // its first n keys are the scan's n columns, in any order, the range column nth.
-const serves = (p: Proposal, scan: SeqScanFilter) => {
+const serves = (p: CreateIndexProposal, scan: SeqScanFilter) => {
   const lead = p.columns.slice(0, scan.columns.length);
   return (
     p.table === scan.table &&
@@ -465,9 +465,9 @@ export function observePostgresWorkload(
   schema: string,
   window: FingerprintWindow[],
   funnel: Tier1Funnel = newTier1Funnel(),
-): Promise<Proposal[]> {
+): Promise<CreateIndexProposal[]> {
   return withObserveSpan("observe_workload", schema, async (span) => {
-    const proposals: Proposal[] = [];
+    const proposals: CreateIndexProposal[] = [];
     const candidates = await tier1Candidates(query, schema, window);
     funnel.candidates = candidates.length;
     for (const w of candidates.slice(0, MAX_FINGERPRINTS)) {

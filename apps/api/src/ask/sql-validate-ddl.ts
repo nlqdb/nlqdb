@@ -295,23 +295,33 @@ export function validateCompiledDdl(statements: string[]): DdlValidationResult {
 }
 
 // `GLOBAL-043` item 7 — the only DDL nlqdb runs under an attached DB's owner
-// role: a `create_index` proposal's build (one schema-qualified
-// `CREATE INDEX CONCURRENTLY`, clean of the walk's hits above; never `UNIQUE`,
-// which would refuse the app's writes, nor `IF NOT EXISTS`, which would adopt
-// an index the app already has) and its stored inverse (one
-// `DROP INDEX CONCURRENTLY` of that same index without `CASCADE` — a failed
-// build runs it, so it may never reach another object).
+// role: one index build and one drop of that same index, as a proposal's DDL
+// and its stored inverse — `create_index` builds then drops, `drop_index`
+// (playbook kind 1, item 8) drops then rebuilds. The build is one
+// schema-qualified `CREATE INDEX CONCURRENTLY`, clean of the walk's hits above;
+// never `UNIQUE`, which would refuse the app's writes, nor `IF NOT EXISTS`,
+// which would adopt an index the app already has. The drop is one
+// `DROP INDEX CONCURRENTLY` of that index without `CASCADE`, so it may never
+// reach another object.
 export function validateProposalDdl(p: {
-  kind: "create_index";
+  kind: "create_index" | "drop_index";
   ddl: string;
   inverse: string;
 }): DdlValidationResult {
-  const build = parseOne(p.ddl);
+  const [build, drop] = p.kind === "drop_index" ? [p.inverse, p.ddl] : [p.ddl, p.inverse];
+  const built = checkIndexBuild(build);
+  if (!built.ok) return built;
+  return checkIndexDrop(drop, built.schema, built.name);
+}
+
+function checkIndexBuild(
+  statement: string,
+): { ok: true; schema: string; name: string } | (DdlValidationResult & { ok: false }) {
+  const build = parseOne(statement);
   if (!build.ok) return build;
   const idx = (build.stmt as { IndexStmt?: IndexStmt } | undefined)?.IndexStmt;
   const schema = idx?.relation?.schemaname;
   if (
-    p.kind !== "create_index" ||
     !idx?.concurrent ||
     idx.unique ||
     idx.if_not_exists ||
@@ -319,29 +329,31 @@ export function validateProposalDdl(p: {
     !idx.relation ||
     !schema
   ) {
-    return {
-      ok: false,
-      reason: "destructive_verb",
-      statement: p.ddl,
-      details: { want: "IndexStmt" },
-    };
+    return { ok: false, reason: "destructive_verb", statement, details: { want: "IndexStmt" } };
   }
   const hit = checkRangeVar(idx.relation) ?? walkNode(build.stmt);
-  if (hit) return { ok: false, reason: hit.reason, statement: p.ddl, details: hit.details };
+  if (hit) return { ok: false, reason: hit.reason, statement, details: hit.details };
+  return { ok: true, schema, name: idx.idxname };
+}
 
-  const inverse = parseOne(p.inverse);
-  if (!inverse.ok) return inverse;
-  const drop = (inverse.stmt as { DropStmt?: DropStmt } | undefined)?.DropStmt;
+function checkIndexDrop(statement: string, schema: string, name: string): DdlValidationResult {
+  const parsed = parseOne(statement);
+  if (!parsed.ok) return parsed;
+  const drop = (parsed.stmt as { DropStmt?: DropStmt } | undefined)?.DropStmt;
   const names = (drop?.objects?.length === 1 ? drop.objects : []).flatMap((o) =>
     ((o as { List?: { items?: Node[] } }).List?.items ?? []).map(
       (n) => (n as { String?: { sval?: string } }).String?.sval,
     ),
   );
-  const sameIndex = names.length === 2 && names[0] === schema && names[1] === idx.idxname;
+  const sameIndex = names.length === 2 && names[0] === schema && names[1] === name;
   const restrict = drop?.behavior !== "DROP_CASCADE";
   if (!drop?.concurrent || drop.removeType !== "OBJECT_INDEX" || !restrict || !sameIndex) {
-    const want = `DropStmt of ${schema}.${idx.idxname}`;
-    return { ok: false, reason: "destructive_verb", statement: p.inverse, details: { want } };
+    return {
+      ok: false,
+      reason: "destructive_verb",
+      statement,
+      details: { want: `DropStmt of ${schema}.${name}` },
+    };
   }
   return { ok: true };
 }

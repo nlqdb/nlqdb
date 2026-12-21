@@ -13,7 +13,7 @@
 
 import type { D1BatchFn, D1QueryInsight } from "./d1/rest.ts";
 import { type D1Verification, REGRESSION_BOUND } from "./dba-apply-postgres.ts";
-import { createD1IndexProposal, type Proposal } from "./dba-proposal.ts";
+import { type CreateIndexProposal, createD1IndexProposal, type Proposal } from "./dba-proposal.ts";
 import { withDbaSpan } from "./dba-span.ts";
 
 export function isD1ProposalDdl(p: Proposal): boolean {
@@ -23,7 +23,7 @@ export function isD1ProposalDdl(p: Proposal): boolean {
   return p.ddl === want.ddl && p.inverse === want.inverse;
 }
 
-export function applyD1Proposal(batch: D1BatchFn, proposal: Proposal): Promise<void> {
+export function applyD1Proposal(batch: D1BatchFn, proposal: CreateIndexProposal): Promise<void> {
   return withDbaSpan(
     "db.apply",
     `apply_${proposal.kind}`,
@@ -39,7 +39,10 @@ export function applyD1Proposal(batch: D1BatchFn, proposal: Proposal): Promise<v
 // its apply. D1 keeps no percentile, so its mean time stands in for p95; rows
 // read per run is what D1 bills, so an index that reads more is a regression
 // too. Either > 10 % worse reverts.
-export function judgeD1Applied(proposal: Proposal, after: D1QueryInsight[]): D1Verification {
+export function judgeD1Applied(
+  proposal: CreateIndexProposal,
+  after: D1QueryInsight[],
+): D1Verification {
   const target = proposal.evidence.d1Workload;
   if (!target) return { verdict: "unmeasured", reason: "no query text (catalog tier)" };
   const now = after.find((i) => i.query === target.query);
@@ -61,7 +64,7 @@ export function judgeD1Applied(proposal: Proposal, after: D1QueryInsight[]): D1V
 // inverse before returning, so no caller can skip the revert.
 export function verifyD1Applied(
   batch: D1BatchFn,
-  proposal: Proposal,
+  proposal: CreateIndexProposal,
   after: D1QueryInsight[],
 ): Promise<D1Verification> {
   return withDbaSpan(

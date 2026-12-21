@@ -17,7 +17,7 @@
 // Partitioned parents are skipped too: Postgres can't build their index
 // `CONCURRENTLY`, so they need a multi-statement proposal kind of their own.
 
-import { createIndexProposal, type Proposal } from "./dba-proposal.ts";
+import { type CreateIndexProposal, createIndexProposal } from "./dba-proposal.ts";
 import { withObserveSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
 
@@ -55,7 +55,7 @@ ORDER BY c.relname, con.conname, k.ord`;
 export function observePostgresCatalog(
   query: PostgresQueryFn,
   schema: string,
-): Promise<Proposal[]> {
+): Promise<CreateIndexProposal[]> {
   return withObserveSpan("observe_catalog", schema, async () => {
     const { rows } = await query(UNINDEXED_FOREIGN_KEYS_SQL, [schema]);
     const byConstraint = new Map<string, { row: (typeof rows)[number]; columns: string[] }>();

@@ -302,3 +302,41 @@ describe("validateProposalDdl (GLOBAL-043 item 7)", () => {
     expect(validateProposalDdl({ ...ok, ...change })).toMatchObject({ ok: false, reason });
   });
 });
+
+describe("validateProposalDdl on a drop_index (GLOBAL-043 item 8)", () => {
+  // The inverse is the app's own `pg_get_indexdef`, built CONCURRENTLY.
+  const ok = {
+    kind: "drop_index" as const,
+    ddl: 'DROP INDEX CONCURRENTLY "public"."posts_author_id_idx"',
+    inverse:
+      "CREATE INDEX CONCURRENTLY posts_author_id_idx ON public.posts USING btree (author_id) WHERE (author_id > 1000)",
+  };
+
+  it("accepts the drop and its rebuild", () => {
+    expect(validateProposalDdl(ok)).toEqual({ ok: true });
+  });
+
+  it.each([
+    ["a blocking drop", { ddl: ok.ddl.replace(" CONCURRENTLY", "") }],
+    ["a cascading drop", { ddl: `${ok.ddl} CASCADE` }],
+    ["a drop of another index", { ddl: 'DROP INDEX CONCURRENTLY "public"."users_email_idx"' }],
+    ["a table drop", { ddl: 'DROP TABLE "public"."posts"' }],
+    ["a blocking rebuild", { inverse: ok.inverse.replace(" CONCURRENTLY", "") }],
+    ["a unique rebuild", { inverse: ok.inverse.replace("INDEX", "UNIQUE INDEX") }],
+    ["a create_index pair under the drop kind", { ddl: ok.inverse, inverse: ok.ddl }],
+  ])("rejects %s", (_, change) => {
+    expect(validateProposalDdl({ ...ok, ...change })).toMatchObject({
+      ok: false,
+      reason: "destructive_verb",
+    });
+  });
+
+  it("rejects a side-effect predicate in the rebuild", () => {
+    expect(
+      validateProposalDdl({
+        ...ok,
+        inverse: `${ok.inverse.slice(0, -1)} AND pg_sleep(1) IS NULL)`,
+      }),
+    ).toMatchObject({ ok: false, reason: "side_effect_function" });
+  });
+});

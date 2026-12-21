@@ -18,14 +18,14 @@
 // never counts rows itself (a `COUNT(*)` is billed per row read).
 
 import { type D1BatchFn, d1Literal } from "./d1/rest.ts";
-import { createD1IndexProposal, type Proposal } from "./dba-proposal.ts";
+import { type CreateIndexProposal, createD1IndexProposal } from "./dba-proposal.ts";
 import { withObserveSpan } from "./dba-span.ts";
 import type { Row } from "./types.ts";
 
 // SQLite's own tables and D1's internal ones (`_cf_KV`, `_cf_METADATA`).
 export const isInternal = (name: string) => /^(sqlite_|_cf_)/i.test(name);
 
-export function observeD1Catalog(batch: D1BatchFn): Promise<Proposal[]> {
+export function observeD1Catalog(batch: D1BatchFn): Promise<CreateIndexProposal[]> {
   return withObserveSpan(
     "observe_catalog",
     "main",

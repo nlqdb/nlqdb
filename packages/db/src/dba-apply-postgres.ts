@@ -8,7 +8,12 @@
 // inverse is the one stored on the proposal, never re-derived.
 
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
-import type { DropIndexProposal, Proposal, WorkloadEvidence } from "./dba-proposal.ts";
+import type {
+  CreateIndexProposal,
+  DropIndexProposal,
+  Proposal,
+  WorkloadEvidence,
+} from "./dba-proposal.ts";
 import { withDbaSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
 
@@ -39,7 +44,10 @@ export type D1Verification =
 export type Verification = PostgresVerification | D1Verification;
 
 // Pure: the verdict for an applied proposal over the window after its apply.
-export function judgeApplied(proposal: Proposal, after: FingerprintWindow[]): PostgresVerification {
+export function judgeApplied(
+  proposal: CreateIndexProposal,
+  after: FingerprintWindow[],
+): PostgresVerification {
   const target = proposal.evidence.workload;
   if (!target) return { verdict: "unmeasured", reason: "no fingerprint (catalog tier)" };
   const now = after.find((w) => w.fingerprint === target.fingerprint);
@@ -92,10 +100,7 @@ export function judgeDropped(
 // isn't this apply's to drop. A failed drop is only rethrown: the index is
 // still there (at worst marked invalid, which a retried drop clears), so
 // building it again would fail on its taken name.
-export function applyProposal(
-  query: PostgresQueryFn,
-  proposal: Proposal | DropIndexProposal,
-): Promise<void> {
+export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promise<void> {
   return withDbaSpan("db.apply", `apply_${proposal.kind}`, proposal.schema, async () => {
     try {
       await query(proposal.ddl, []);
@@ -111,7 +116,7 @@ export function applyProposal(
 // returning — the revert is part of verify, so no caller can skip it.
 export function verifyApplied(
   query: PostgresQueryFn,
-  proposal: Proposal | DropIndexProposal,
+  proposal: Proposal,
   after: FingerprintWindow[],
 ): Promise<PostgresVerification> {
   return withDbaSpan("db.verify", `verify_${proposal.kind}`, proposal.schema, async (span) => {

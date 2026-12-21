@@ -72,10 +72,8 @@ export type DropIndexProposal = {
   };
 };
 
-// The ledger's union. `drop_index` joins it with its job wiring (the
-// `dba_observe` / `dba_verify` jobs and the verbs' DDL check); until then it is
-// observed, applied and verified by direct call only.
-export type Proposal = CreateIndexProposal;
+// The ledger's union.
+export type Proposal = CreateIndexProposal | DropIndexProposal;
 
 // Postgres index names share one namespace per schema and truncate past 63
 // bytes. The name is `nlqdb_` (out of the app's own naming), a readable

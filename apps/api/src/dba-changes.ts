@@ -8,7 +8,7 @@ import type { Proposal, Verification, WidenPlan } from "@nlqdb/db";
 import { quoted, quoteIdent } from "./db-create/compile-ddl.ts";
 
 export type DbaChange = {
-  kind: "create_table" | "add_column" | "create_index";
+  kind: "create_table" | "add_column" | "create_index" | "drop_index";
   table: string;
   ddl: string;
   inverse: string;
