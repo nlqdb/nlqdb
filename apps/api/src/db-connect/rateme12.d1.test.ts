@@ -22,6 +22,7 @@ import {
   d1RestBatch,
   d1WorkloadCandidates,
   newD1Tier1Funnel,
+  observeD1UnusedIndexes,
   observeD1Workload,
   readD1QueryInsights,
 } from "@nlqdb/db";
@@ -226,6 +227,30 @@ describe.skipIf(!target)("the attach door on rateme12's real D1", () => {
       const w = p.evidence.d1Workload;
       log(
         `Tier 1 proposal: ${p.columns.length} key column(s); ${w?.calls} calls, mean ${w?.meanMs.toFixed(3)} ms, ${w?.rowsRead.toFixed(1)} rows read / ${w?.rowsReturned.toFixed(1)} returned per run`,
+      );
+    }
+  }, 120_000);
+
+  // Playbook kind 1 as the `dba_observe` job reads it, read-only: the drops it
+  // would record. Applying one waits on the re-gate (`blocked-by-human.md`).
+  it("names the unused-index drops the last 24 h would propose (D1 Read)", async (ctx) => {
+    const t = targetOrSkip(ctx);
+    const sent = { requests: 0 };
+    const nowSec = Math.floor(Date.now() / 1000);
+    const window = { since: isoHour(nowSec - OBSERVE_WINDOW_SEC), until: isoHour(nowSec) };
+    const at = performance.now();
+    const drops = await observeD1UnusedIndexes(
+      readOnlyBatch(t, sent),
+      await readD1QueryInsights(t, window),
+    );
+    log(
+      `unused-index drops (last 24 h): ${drops.length} proposals in ${(performance.now() - at).toFixed(1)} ms; ${sent.requests} read-only REST requests`,
+    );
+    for (const p of drops) {
+      const w = p.evidence.d1Workload;
+      const calls = (xs: { calls: number }[] = []) => xs.reduce((n, x) => n + x.calls, 0);
+      log(
+        `drop proposal: ${p.columns.length} key column(s); ${calls(w?.writes)} write calls kept it up to date, ${calls(w?.reads)} read calls guard it`,
       );
     }
   }, 120_000);
