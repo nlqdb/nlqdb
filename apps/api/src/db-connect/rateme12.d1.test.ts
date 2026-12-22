@@ -22,6 +22,7 @@ import {
   d1RestBatch,
   d1WorkloadCandidates,
   newD1Tier1Funnel,
+  observeD1UnusedIndexes,
   observeD1Workload,
   readD1QueryInsights,
 } from "@nlqdb/db";
@@ -79,17 +80,19 @@ const doorDeps = (buildD1Batch: (t: D1Target) => D1BatchFn) => ({
   buildD1Batch,
 });
 
-// The guard offline, on a local D1: every statement the door and Tier 1 send
-// passes it — so the live case can't go red on the guard once the token is
-// granted — and writes, setter pragmas and trailing statements are refused.
+// The guard offline, on a local D1: every statement the door, Tier 1 and the
+// drop observer send passes it — so the live cases can't go red on the guard
+// once the token is granted — and writes, setter pragmas and trailing
+// statements are refused.
 describe("the rateme12 read guard", () => {
   const userD1 = localD1();
   afterAll(() => userD1.dispose());
 
-  it("passes the door's and Tier 1's statements; refuses writes", async () => {
+  it("passes the door's, Tier 1's and the drop observer's statements; refuses writes", async () => {
     const { fetchFn } = await userD1.open(`
       CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
       CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id));
+      CREATE INDEX posts_id_user ON posts(id, user_id);
     `);
     const sent = { requests: 0 };
     const guarded = (t: D1Target) => readOnlyBatch(t, sent, fetchFn);
@@ -112,6 +115,24 @@ describe("the rateme12 read guard", () => {
       },
     ]);
     expect(tier1.map((p) => `${p.table}(${p.columns.join(",")})`)).toEqual(["users(email)"]);
+    const text = { meanMs: 1, rowsReturned: 1, calls: 10 };
+    const drops = await observeD1UnusedIndexes(guarded(D1_TARGET), [
+      {
+        ...text,
+        query: "INSERT INTO posts (user_id) VALUES (?)",
+        rowsRead: 0,
+        rowsWritten: 2,
+        totalRowsRead: 0,
+      },
+      {
+        ...text,
+        query: "SELECT id FROM posts WHERE id = ?",
+        rowsRead: 1,
+        rowsWritten: 0,
+        totalRowsRead: 10,
+      },
+    ]);
+    expect(drops.map((p) => `${p.table}(${p.columns.join(",")})`)).toEqual(["posts(id,user_id)"]);
     expect(sent.requests).toBeGreaterThan(0);
     for (const sql of [
       "CREATE INDEX i ON users(email)",
@@ -156,6 +177,24 @@ function targetOrSkip(ctx: { skip: () => never }): D1Target {
   return t;
 }
 
+// A token without D1 Read skips with the scope named; the door folds every
+// catalog failure into one 502, so the probe names it here.
+async function d1ReadOrSkip(
+  ctx: { skip: () => never },
+  t: D1Target,
+  sent: { requests: number },
+): Promise<void> {
+  try {
+    await readOnlyBatch(t, sent)(["PRAGMA table_list"]);
+  } catch (err) {
+    if (err instanceof D1RestError && err.status === 403) {
+      log(`attach blocked: the D1 query endpoint refuses the token (${err.message})`);
+      ctx.skip();
+    }
+    throw err;
+  }
+}
+
 describe.skipIf(!target)("the attach door on rateme12's real D1", () => {
   it("reads the workload Tier 1 plans from (Account Analytics Read)", async (ctx) => {
     const t = targetOrSkip(ctx);
@@ -182,16 +221,7 @@ describe.skipIf(!target)("the attach door on rateme12's real D1", () => {
   it("records Tier 0 proposals within KPI A's 5 min, then Tier 1's (D1 Read)", async (ctx) => {
     const t = targetOrSkip(ctx);
     const sent = { requests: 0 };
-    // The door folds every catalog failure into one 502; name the scope here.
-    try {
-      await readOnlyBatch(t, sent)(["PRAGMA table_list"]);
-    } catch (err) {
-      if (err instanceof D1RestError && err.status === 403) {
-        log(`attach blocked: the D1 query endpoint refuses the token (${err.message})`);
-        ctx.skip();
-      }
-      throw err;
-    }
+    await d1ReadOrSkip(ctx, t, sent);
     const deps = doorDeps((x) => readOnlyBatch(x, sent));
 
     const attachedAt = performance.now();
@@ -227,6 +257,36 @@ describe.skipIf(!target)("the attach door on rateme12's real D1", () => {
       log(
         `Tier 1 proposal: ${p.columns.length} key column(s); ${w?.calls} calls, mean ${w?.meanMs.toFixed(3)} ms, ${w?.rowsRead.toFixed(1)} rows read / ${w?.rowsReturned.toFixed(1)} returned per run`,
       );
+    }
+  }, 120_000);
+
+  // Playbook kind 1 as the `dba_observe` job reads it, read-only: the drops it
+  // would record.
+  it("counts the unused-index drops the last 24 h and 7 d would propose (D1 Read)", async (ctx) => {
+    const t = targetOrSkip(ctx);
+    await d1ReadOrSkip(ctx, t, { requests: 0 });
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const days of [1, 7]) {
+      const sent = { requests: 0 };
+      const window = {
+        since: isoHour(nowSec - days * OBSERVE_WINDOW_SEC),
+        until: isoHour(nowSec),
+      };
+      const at = performance.now();
+      const drops = await observeD1UnusedIndexes(
+        readOnlyBatch(t, sent),
+        await readD1QueryInsights(t, window),
+      );
+      log(
+        `unused-index drops (last ${days * 24} h): ${drops.length} proposals in ${(performance.now() - at).toFixed(1)} ms; ${sent.requests} read-only REST requests`,
+      );
+      for (const p of drops) {
+        const w = p.evidence.d1Workload;
+        const calls = (xs: { calls: number }[] = []) => xs.reduce((n, x) => n + x.calls, 0);
+        log(
+          `drop proposal (last ${days * 24} h): ${p.columns.length} key column(s); ${calls(w?.writes)} write calls kept it up to date; its ${w?.reads.length ?? 0} heaviest guard texts make ${calls(w?.reads)} read calls`,
+        );
+      }
     }
   }, 120_000);
 });

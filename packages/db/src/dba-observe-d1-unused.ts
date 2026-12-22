@@ -13,13 +13,14 @@
 // that covers a foreign key by Tier 0's rule (SQLite's FK checks use it
 // without a plan showing it; Tier 0 would re-propose it), an index on a table
 // a view or trigger names (their reads plan only inside other statements),
-// and an index on a table that no window text names (verify could judge
-// nothing) or that a text naming it hides from the plan: clipped by the
-// analytics, a second statement, one that doesn't prepare, a `LIKE ?` /
-// `GLOB ?` (SQLite plans a bound prefix pattern as an index range, a NULL as
-// a scan) or an `IS ?` (on a NOT NULL column, `IS NULL` folds to false and
-// scans, where the app's bound `?` searches the index). A clipped text can name the table past its cut, so every drop also
-// guards on the clipped texts that don't name its table. The window is the
+// and an index on a table that no window text writes (no upkeep to save, so
+// no gain to measure) or that a text naming it hides from the plan: clipped
+// by the analytics, a second statement, one that doesn't prepare, a `LIKE ?`
+// / `GLOB ?` (SQLite plans a bound prefix pattern as an index range, a NULL
+// as a scan) or an `IS ?` (on a NOT NULL column, `IS NULL` folds to false and
+// scans, where the app's bound `?` searches the index). A clipped text can
+// name the table past its cut, so every drop also guards on the clipped texts
+// that don't name its table. The window is the
 // analytics' heaviest 100 texts, so a light query that needs the index can go
 // unseen.
 
@@ -148,7 +149,7 @@ export function observeD1UnusedIndexes(
           .sort((a, b) => b.calls - a.calls);
         const writes = onTable.filter((i) => WRITE.test(i.query));
         const reads = onTable.filter((i) => READ.test(i.query));
-        if (writes.length + reads.length === 0) return [];
+        if (writes.length === 0) return [];
         const guards = [...reads, ...clipped.filter((i) => !names(i.query, d.table))].sort(
           (a, b) => b.calls - a.calls,
         );
