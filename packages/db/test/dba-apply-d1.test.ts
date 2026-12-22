@@ -73,6 +73,9 @@ describe("isD1ProposalDdl", () => {
       // Lookalikes a normalizing layer would make a `;` or a quote.
       { ...ok, inverse: "CREATE INDEX i1 ON t (a)\u037e DROP TABLE t" },
       { ...ok, inverse: "CREATE INDEX i1 ON t (a, 'x\uff07;DROP TABLE t;\uff07y')" },
+      // SQLite's `$v(…)` parameter reads a quote as its own, and it stops at a NUL.
+      { ...ok, inverse: "CREATE INDEX i1 ON t (a) WHERE a = $v(');DROP TABLE t;--')" },
+      { ...ok, inverse: "CREATE INDEX i1 ON t (a)\u0000';DROP TABLE t;'" },
       { ...ok, table: "sqlite_stat1" },
       { ...ok, index: "sqlite_autoindex_t_1", ddl: 'DROP INDEX "sqlite_autoindex_t_1"' },
     ]) {

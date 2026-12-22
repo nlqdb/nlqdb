@@ -16,6 +16,7 @@
 
 import {
   type IndexScanSnapshot,
+  isD1ProposalDdl,
   observeD1UnusedIndexes,
   observeD1Workload,
   observePostgresWorkload,
@@ -170,6 +171,8 @@ async function observeD1(deps: DecideDeps, row: DueRow, nowSec: number): Promise
   const window = { since: from < oldest ? oldest : from, until: isoHour(nowSec) };
   const insights = await (deps.readD1Insights ?? readD1QueryInsights)(target, window);
   const creates = await observeD1Workload(batch, insights);
-  const drops = await observeD1UnusedIndexes(batch, insights);
+  // A drop the verbs' check would refuse (a comment in its stored index SQL)
+  // is never proposed: its Apply could only fail.
+  const drops = (await observeD1UnusedIndexes(batch, insights)).filter(isD1ProposalDdl);
   return { next: window.until, proposals: [...creates, ...drops] };
 }

@@ -5,11 +5,11 @@
 // `PRAGMA optimize` rides the same request so the planner has stats for the
 // new index (`002-rateme12-attach.md` §2).
 //
-// The D1 validator is a re-render: a ledger row runs only when its DDL and
-// inverse are exactly what `createD1IndexProposal` makes of its own (table,
-// columns), on a table that is not SQLite's or D1's own. libpg_query, the
-// Postgres validator, can't parse SQLite, and the row needs no parser — it
-// can only ever be the one statement nlqdb renders.
+// The D1 validator (`isD1ProposalDdl`) needs no parser — libpg_query, the
+// Postgres validator, can't parse SQLite: a `create_index` row runs only when
+// its DDL and inverse are exactly what `createD1IndexProposal` renders, and a
+// `drop_index` only when its inverse is the one `CREATE INDEX` of that index,
+// on a table that is not SQLite's or D1's own.
 
 import type { D1BatchFn, D1QueryInsight } from "./d1/rest.ts";
 import { type D1Verification, REGRESSION_BOUND } from "./dba-apply-postgres.ts";
@@ -28,7 +28,7 @@ import { quoteIdent } from "./render-byo-postgres.ts";
 // inverse is the index's stored `sqlite_master.sql`, which SQLite keeps as
 // `CREATE INDEX <name> ON <table> (…)` with the name and table as written
 // (no schema, no `IF NOT EXISTS`), so it must be exactly that one statement:
-// the same index, on the same table, no `;` outside a quoted token.
+// the same index, on the same table, nothing past it (`isOneTail`).
 export function isD1ProposalDdl(p: Proposal): boolean {
   if (p.schema !== "main" || p.columns.length === 0) return false;
   if (INTERNAL.test(p.table)) return false;
@@ -59,7 +59,8 @@ const unquote = (m: RegExpExecArray, at: number) =>
 
 function isIndexSql(sql: string, index: string, table: string): boolean {
   const m = INDEX_SQL.exec(sql);
-  if (!m) return false;
+  // SQLite stops reading at a NUL, which no stored `sqlite_master.sql` holds.
+  if (!m || sql.includes("\0")) return false;
   // SQLite folds only ASCII case, quoted or not: `toLowerCase` would match
   // the Kelvin sign to `k`, a different table to SQLite.
   const fold = (x: string) => x.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -71,10 +72,11 @@ function isIndexSql(sql: string, index: string, table: string): boolean {
   return isOneTail(rest) && isOneTail(rest.normalize("NFKC"));
 }
 
-// No `;` and no comment outside a quoted token.
+// No `;`, comment or parameter outside a quoted token: a parameter's
+// `$v(…)` form swallows a quote, which would hide a `;` from this strip.
 function isOneTail(sql: string): boolean {
   const bare = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g, "");
-  return !bare.includes(";") && !/--|\/\*/.test(bare);
+  return !/[;$@#:]|--|\/\*/.test(bare);
 }
 
 // A drop needs no `PRAGMA optimize`: no plan gains an index to cost.
