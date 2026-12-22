@@ -74,9 +74,10 @@ function isIndexSql(sql: string, index: string, table: string): boolean {
 
 // No `;`, comment or parameter outside a quoted token: a parameter's
 // `$v(…)` form swallows a quote, which would hide a `;` from this strip. A `$`
-// inside a name (`price$usd`) is SQLite identifier text, not a parameter.
+// inside a name (`price$usd`) is SQLite identifier text, not a parameter; each
+// quoted token strips to a space so `x"q"$v` can't pass as one name.
 function isOneTail(sql: string): boolean {
-  const bare = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g, "");
+  const bare = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g, " ");
   return !/[;@#:]|(?<![\w$\u0080-\uffff])\$|--|\/\*/.test(bare);
 }
 

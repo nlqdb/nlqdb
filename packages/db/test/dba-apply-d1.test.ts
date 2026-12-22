@@ -77,6 +77,7 @@ describe("isD1ProposalDdl", () => {
       // SQLite's `$v(…)` parameter reads a quote as its own, and it stops at a NUL.
       { ...ok, inverse: "CREATE INDEX i1 ON t (a) WHERE a = $v(');DROP TABLE t;--')" },
       { ...ok, inverse: "CREATE INDEX i1 ON t (a)\u0000';DROP TABLE t;'" },
+      { ...ok, inverse: "CREATE INDEX i1 ON t (a) WHERE a = x\"q\"$v(');DROP TABLE t;--')" },
       { ...ok, table: "sqlite_stat1" },
       { ...ok, index: "sqlite_autoindex_t_1", ddl: 'DROP INDEX "sqlite_autoindex_t_1"' },
     ]) {
