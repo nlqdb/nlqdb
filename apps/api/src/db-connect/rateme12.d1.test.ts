@@ -262,7 +262,7 @@ describe.skipIf(!target)("the attach door on rateme12's real D1", () => {
 
   // Playbook kind 1 as the `dba_observe` job reads it, read-only: the drops it
   // would record.
-  it("names the unused-index drops the last 24 h and 7 d would propose (D1 Read)", async (ctx) => {
+  it("counts the unused-index drops the last 24 h and 7 d would propose (D1 Read)", async (ctx) => {
     const t = targetOrSkip(ctx);
     await d1ReadOrSkip(ctx, t, { requests: 0 });
     const nowSec = Math.floor(Date.now() / 1000);
