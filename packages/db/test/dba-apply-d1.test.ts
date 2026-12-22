@@ -53,6 +53,7 @@ describe("isD1ProposalDdl", () => {
       ["i5", "CREATE INDEX i5 ON t(a, ';') "],
       ['i"6', 'CREATE INDEX "i""6" ON t (a)'],
       ["i7", "CREATE INDEX i7 ON t (a) WHERE a > 0"],
+      ["i8", "CREATE INDEX i8 ON t (price$usd)"],
     ] as const) {
       expect(isD1ProposalDdl(drop(index, sql)), sql).toBe(true);
     }

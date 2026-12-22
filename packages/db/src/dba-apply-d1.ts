@@ -73,10 +73,11 @@ function isIndexSql(sql: string, index: string, table: string): boolean {
 }
 
 // No `;`, comment or parameter outside a quoted token: a parameter's
-// `$v(…)` form swallows a quote, which would hide a `;` from this strip.
+// `$v(…)` form swallows a quote, which would hide a `;` from this strip. A `$`
+// inside a name (`price$usd`) is SQLite identifier text, not a parameter.
 function isOneTail(sql: string): boolean {
   const bare = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g, "");
-  return !/[;$@#:]|--|\/\*/.test(bare);
+  return !/[;@#:]|(?<![\w$\u0080-\uffff])\$|--|\/\*/.test(bare);
 }
 
 // A drop needs no `PRAGMA optimize`: no plan gains an index to cost.
