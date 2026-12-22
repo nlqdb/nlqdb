@@ -51,6 +51,8 @@ describe("isD1ProposalDdl", () => {
       ["i3", "CREATE INDEX [i3] ON t (a, b DESC)"],
       ["i4", "CREATE INDEX `i4` ON T (b COLLATE nocase)"],
       ["i5", "CREATE INDEX i5 ON t(a, ';') "],
+      ['i"6', 'CREATE INDEX "i""6" ON t (a)'],
+      ["i7", "CREATE INDEX i7 ON t (a) WHERE a > 0"],
     ] as const) {
       expect(isD1ProposalDdl(drop(index, sql)), sql).toBe(true);
     }
@@ -64,6 +66,13 @@ describe("isD1ProposalDdl", () => {
       { ...ok, inverse: "CREATE INDEX i1 ON u (a)" },
       { ...ok, inverse: "CREATE UNIQUE INDEX i1 ON t (a)" },
       { ...ok, inverse: "DROP TABLE t" },
+      // SQLite's tokenizer, not JS's: U+00A0 is an identifier character, and
+      // only ASCII case folds (the Kelvin sign is not `k`).
+      { ...ok, inverse: "CREATE INDEX i1\u00a0ON\u00a0t (a)" },
+      { ...ok, inverse: "CREATE INDEX i1 ON T\u212a (a)", table: "tk" },
+      // Lookalikes a normalizing layer would make a `;` or a quote.
+      { ...ok, inverse: "CREATE INDEX i1 ON t (a)\u037e DROP TABLE t" },
+      { ...ok, inverse: "CREATE INDEX i1 ON t (a, 'x\uff07;DROP TABLE t;\uff07y')" },
       { ...ok, table: "sqlite_stat1" },
       { ...ok, index: "sqlite_autoindex_t_1", ddl: 'DROP INDEX "sqlite_autoindex_t_1"' },
     ]) {

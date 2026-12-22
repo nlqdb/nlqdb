@@ -43,7 +43,13 @@ export function isD1ProposalDdl(p: Proposal): boolean {
 const INTERNAL = /^(sqlite_|_cf_)/i;
 // One SQLite identifier as written: "x", `x`, [x] or bare.
 const IDENT = String.raw`(?:"((?:[^"]|"")*)"|\`((?:[^\`]|\`\`)*)\`|\[([^\]]*)\]|([A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*))`;
-const INDEX_SQL = new RegExp(`^CREATE INDEX ${IDENT}\\s+ON\\s+${IDENT}\\s*(\\([\\s\\S]*)$`, "i");
+// SQLite's own whitespace only: it reads U+00A0 and the like as identifier
+// characters, so `\s` would split a token SQLite doesn't.
+const WS = "[ \\t\\n\\f\\r]";
+const INDEX_SQL = new RegExp(
+  `^CREATE INDEX ${IDENT}${WS}+ON${WS}+${IDENT}${WS}*(\\([\\s\\S]*)$`,
+  "i",
+);
 const unquote = (m: RegExpExecArray, at: number) =>
   m[at] !== undefined
     ? m[at].replaceAll('""', '"')
@@ -54,10 +60,20 @@ const unquote = (m: RegExpExecArray, at: number) =>
 function isIndexSql(sql: string, index: string, table: string): boolean {
   const m = INDEX_SQL.exec(sql);
   if (!m) return false;
-  // SQLite matches names case-insensitively, quoted or not.
-  const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+  // SQLite folds only ASCII case, quoted or not: `toLowerCase` would match
+  // the Kelvin sign to `k`, a different table to SQLite.
+  const fold = (x: string) => x.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const same = (a: string | undefined, b: string) => a !== undefined && fold(a) === fold(b);
   if (!same(unquote(m, 1), index) || !same(unquote(m, 5), table)) return false;
-  const bare = (m[9] ?? "").replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g, "");
+  // Checked as written and as NFKC: a layer that normalizes would turn a
+  // lookalike (U+037E, U+FF1B, U+FF07) into a real `;` or quote.
+  const rest = m[9] ?? "";
+  return isOneTail(rest) && isOneTail(rest.normalize("NFKC"));
+}
+
+// No `;` and no comment outside a quoted token.
+function isOneTail(sql: string): boolean {
+  const bare = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g, "");
   return !bare.includes(";") && !/--|\/\*/.test(bare);
 }
 
