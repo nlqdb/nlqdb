@@ -81,8 +81,9 @@ const doorDeps = (buildD1Batch: (t: D1Target) => D1BatchFn) => ({
 });
 
 // The guard offline, on a local D1: every statement the door, Tier 1 and the
-// drop observer send passes it — so the live case can't go red on the guard once the token is
-// granted — and writes, setter pragmas and trailing statements are refused.
+// drop observer send passes it — so the live cases can't go red on the guard
+// once the token is granted — and writes, setter pragmas and trailing
+// statements are refused.
 describe("the rateme12 read guard", () => {
   const userD1 = localD1();
   afterAll(() => userD1.dispose());
@@ -283,7 +284,7 @@ describe.skipIf(!target)("the attach door on rateme12's real D1", () => {
         const w = p.evidence.d1Workload;
         const calls = (xs: { calls: number }[] = []) => xs.reduce((n, x) => n + x.calls, 0);
         log(
-          `drop proposal (last ${days * 24} h): ${p.columns.length} key column(s); ${calls(w?.writes)} write calls kept it up to date, ${calls(w?.reads)} read calls guard it`,
+          `drop proposal (last ${days * 24} h): ${p.columns.length} key column(s); ${calls(w?.writes)} write calls kept it up to date; its ${w?.reads.length ?? 0} heaviest guard texts make ${calls(w?.reads)} read calls`,
         );
       }
     }

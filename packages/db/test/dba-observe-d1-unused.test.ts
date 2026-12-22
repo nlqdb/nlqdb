@@ -146,6 +146,16 @@ const blindTexts: D1QueryInsight[] = [
     rowsWritten: 0,
     totalRowsRead: 5,
   },
+  // Read, never written: notes' unused index costs no upkeep to save.
+  {
+    query: "SELECT id FROM notes WHERE id = ?",
+    calls: 5,
+    meanMs: 0,
+    rowsRead: 1,
+    rowsReturned: 1,
+    rowsWritten: 0,
+    totalRowsRead: 5,
+  },
   {
     query: "INSERT INTO tags (name) VALUES (?)",
     calls: 5,
@@ -177,7 +187,7 @@ describe("observeD1UnusedIndexes → apply → verify on a local D1", () => {
     // Not the FK's index, the one the read uses, one an IN probes, the
     // expression index, the partial one (its use hangs on bound values), a
     // table a blind text names (a `GLOB ?` and an `IS ?` among them), one no
-    // text names, or one a view reads.
+    // text writes, or one a view reads.
     expect(proposals.map((p) => [p.table, p.index, p.columns])).toEqual([
       ["posts", "posts_region_idx", ["region"]],
       ["posts", "posts_region_title_idx", ["region", "title"]],

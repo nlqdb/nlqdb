@@ -110,6 +110,9 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   — its heaviest texts (24 h and 7 d) already plan through indexes; the rest
   is whole-table counts and aggregates. So no index applies there until its
   workload changes; the spike's index is kept (33× p95 est. at 227.9 h).
+  Run 359: rateme12 has 0 valid unused-index drops (option c yields
+  nothing), but Tier 1 proposed its first missing index (24 h, a 3-call
+  text, 37,573 rows read per run) — watch whether it persists.
 - **Ask:** recommended (a) — gate stuck on rateme12 · spike delta already
   measured · one DB, Postgres only · wait, or new kind. Options: (a) recruit
   when the spike passes; (b) keep the rateme12 gate and wait; (c) gate on a
