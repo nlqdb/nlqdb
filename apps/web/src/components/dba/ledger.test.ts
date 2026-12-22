@@ -110,4 +110,28 @@ describe("describeChange", () => {
       "Applied and verified: mean 1.20 ms → 0.30 ms, rows read 4999 → 1 — posts(title) is scanned.",
     );
   });
+
+  it("shows the rows written a kept D1 drop saved", () => {
+    expect(
+      describeChange({
+        kind: "drop_index",
+        table: "events",
+        origin: "attach",
+        reason: "No sampled query used the index events_at_idx.",
+        status: "applied",
+        verification: {
+          verdict: "keep",
+          query: "INSERT INTO events (kind, at) VALUES (?, ?)",
+          beforeMeanMs: 0.5,
+          afterMeanMs: 0.5,
+          beforeRowsRead: 0,
+          afterRowsRead: 0,
+          beforeRowsWritten: 3,
+          afterRowsWritten: 2,
+        },
+      }),
+    ).toBe(
+      "Applied and verified: mean 0.50 ms → 0.50 ms, rows read 0 → 0, rows written 3 → 2 — No sampled query used the index events_at_idx.",
+    );
+  });
 });

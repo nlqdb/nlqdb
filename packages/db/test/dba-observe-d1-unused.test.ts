@@ -192,8 +192,10 @@ describe("observeD1UnusedIndexes → apply → verify on a local D1", () => {
       READ,
       blindTexts[1]?.query,
     ]);
-    // The verbs refuse a D1 drop until the jobs carry it.
-    expect(isD1ProposalDdl(region)).toBe(false);
+    // The verbs' check passes the observer's own drops — the composite's
+    // inverse is SQLite's stored text, lower-case `on` and collation kept.
+    expect(isD1ProposalDdl(region)).toBe(true);
+    expect(isD1ProposalDdl(composite)).toBe(true);
 
     // Kept: the insert writes one row fewer per run, the read is unchanged.
     await applyD1Proposal(batch, region);

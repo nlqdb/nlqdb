@@ -7,6 +7,7 @@ import {
   applyD1Proposal,
   createD1IndexProposal,
   type D1QueryInsight,
+  dropD1IndexProposal,
   indexName,
   isD1ProposalDdl,
   judgeD1Applied,
@@ -32,6 +33,44 @@ const proposal = (table: string, columns: string[]) =>
   });
 
 describe("isD1ProposalDdl", () => {
+  // A drop's inverse is SQLite's stored `sqlite_master.sql`: the name and
+  // table as written, quoted any of SQLite's four ways.
+  it("passes a drop only when its inverse is one CREATE INDEX of that index on its table", () => {
+    const drop = (index: string, inverse: string) =>
+      dropD1IndexProposal({
+        table: "t",
+        index,
+        columns: ["a"],
+        reason: "",
+        evidence: { rowEstimate: 0, tableBytes: 0, indexBytes: 0, reads: [], writes: [] },
+        indexSql: inverse,
+      });
+    for (const [index, sql] of [
+      ["i1", "CREATE INDEX i1 on t (a)"],
+      ["i 2", 'CREATE INDEX "i 2" ON "t"(b)'],
+      ["i3", "CREATE INDEX [i3] ON t (a, b DESC)"],
+      ["i4", "CREATE INDEX `i4` ON T (b COLLATE nocase)"],
+      ["i5", "CREATE INDEX i5 ON t(a, ';') "],
+    ] as const) {
+      expect(isD1ProposalDdl(drop(index, sql)), sql).toBe(true);
+    }
+    const ok = drop("i1", "CREATE INDEX i1 ON t (a)");
+    for (const bad of [
+      { ...ok, ddl: 'DROP INDEX "i2"' },
+      { ...ok, ddl: "DROP TABLE t" },
+      { ...ok, inverse: "CREATE INDEX i1 ON t (a); DROP TABLE t" },
+      { ...ok, inverse: "CREATE INDEX i1 ON t (a) -- x" },
+      { ...ok, inverse: "CREATE INDEX i2 ON t (a)" },
+      { ...ok, inverse: "CREATE INDEX i1 ON u (a)" },
+      { ...ok, inverse: "CREATE UNIQUE INDEX i1 ON t (a)" },
+      { ...ok, inverse: "DROP TABLE t" },
+      { ...ok, table: "sqlite_stat1" },
+      { ...ok, index: "sqlite_autoindex_t_1", ddl: 'DROP INDEX "sqlite_autoindex_t_1"' },
+    ]) {
+      expect(isD1ProposalDdl(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
   it("passes only the DDL and inverse nlqdb renders for the row's own (table, columns)", () => {
     const p = proposal("it's", ['po"st_id', "we`ird"]);
     expect(isD1ProposalDdl(p)).toBe(true);

@@ -215,7 +215,7 @@ export function createServer(opts: ServerOptions): McpServer {
     {
       title: "List the DBA's proposals on an attached database",
       description:
-        "List what nlqdb's DBA proposes for an attached Postgres or D1 — each an index to build or an unused one to drop, with the statement that undoes it and the reason — plus the ones already decided, with verify's measured before/after once the window has passed (Postgres: p95; D1: mean time and rows read per run). Pass the dbId nlqdb_connect_database returned.",
+        "List what nlqdb's DBA proposes for an attached Postgres or D1 — each an index to build or an unused one to drop, with the statement that undoes it and the reason — plus the ones already decided, with verify's measured before/after once the window has passed (Postgres: p95; D1: mean time and rows read per run, and for a drop rows written). Pass the dbId nlqdb_connect_database returned.",
       inputSchema: listProposalsInputShape,
       annotations: { readOnlyHint: true },
     },

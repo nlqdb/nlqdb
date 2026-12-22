@@ -21,11 +21,16 @@ export function describeChange(
   if (c.status === "rejected") return `Rejected, not applied — ${c.reason ?? c.table}`;
   const v = c.verification;
   if (v && v.verdict !== "unmeasured") {
-    // A D1 keeps no percentile: its verdict reads mean time and rows read.
+    // A D1 keeps no percentile: its verdict reads mean time and rows read, and
+    // a drop kept on a write the rows written it saved.
     const delta =
       "fingerprint" in v
         ? `p95 est. ${ms(v.beforeP95Ms)} → ${ms(v.afterP95Ms)}`
-        : `mean ${ms(v.beforeMeanMs)} → ${ms(v.afterMeanMs)}, rows read ${Math.round(v.beforeRowsRead)} → ${Math.round(v.afterRowsRead)}`;
+        : `mean ${ms(v.beforeMeanMs)} → ${ms(v.afterMeanMs)}, rows read ${Math.round(v.beforeRowsRead)} → ${Math.round(v.afterRowsRead)}${
+            v.beforeRowsWritten !== undefined && v.afterRowsWritten !== undefined
+              ? `, rows written ${Math.round(v.beforeRowsWritten)} → ${Math.round(v.afterRowsWritten)}`
+              : ""
+          }`;
     return v.verdict === "revert"
       ? `Reverted: its query ran slower (${delta}) — ${c.reason ?? c.table}`
       : `Applied and verified: ${delta} — ${c.reason ?? c.table}`;

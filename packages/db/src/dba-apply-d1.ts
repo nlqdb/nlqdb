@@ -21,15 +21,44 @@ import {
   type Proposal,
 } from "./dba-proposal.ts";
 import { withDbaSpan } from "./dba-span.ts";
+import { quoteIdent } from "./render-byo-postgres.ts";
 
-// The verbs' gate: a `create_index` only, until the jobs carry D1's
-// `drop_index` (`observeD1UnusedIndexes`) — the next slice re-renders its
-// DDL here too.
+// The verbs' gate. A `create_index` is a re-render of its own (table,
+// columns). A `drop_index` re-renders its drop from the index name; its
+// inverse is the index's stored `sqlite_master.sql`, which SQLite keeps as
+// `CREATE INDEX <name> ON <table> (…)` with the name and table as written
+// (no schema, no `IF NOT EXISTS`), so it must be exactly that one statement:
+// the same index, on the same table, no `;` outside a quoted token.
 export function isD1ProposalDdl(p: Proposal): boolean {
-  if (p.kind !== "create_index" || p.schema !== "main" || p.columns.length === 0) return false;
-  if (/^(sqlite_|_cf_)/i.test(p.table)) return false;
+  if (p.schema !== "main" || p.columns.length === 0) return false;
+  if (INTERNAL.test(p.table)) return false;
+  if (p.kind === "drop_index") {
+    if (INTERNAL.test(p.index)) return false;
+    return p.ddl === `DROP INDEX ${quoteIdent(p.index)}` && isIndexSql(p.inverse, p.index, p.table);
+  }
   const want = createD1IndexProposal(p);
   return p.ddl === want.ddl && p.inverse === want.inverse;
+}
+
+const INTERNAL = /^(sqlite_|_cf_)/i;
+// One SQLite identifier as written: "x", `x`, [x] or bare.
+const IDENT = String.raw`(?:"((?:[^"]|"")*)"|\`((?:[^\`]|\`\`)*)\`|\[([^\]]*)\]|([A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*))`;
+const INDEX_SQL = new RegExp(`^CREATE INDEX ${IDENT}\\s+ON\\s+${IDENT}\\s*(\\([\\s\\S]*)$`, "i");
+const unquote = (m: RegExpExecArray, at: number) =>
+  m[at] !== undefined
+    ? m[at].replaceAll('""', '"')
+    : m[at + 1] !== undefined
+      ? m[at + 1]?.replaceAll("``", "`")
+      : (m[at + 2] ?? m[at + 3]);
+
+function isIndexSql(sql: string, index: string, table: string): boolean {
+  const m = INDEX_SQL.exec(sql);
+  if (!m) return false;
+  // SQLite matches names case-insensitively, quoted or not.
+  const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+  if (!same(unquote(m, 1), index) || !same(unquote(m, 5), table)) return false;
+  const bare = (m[9] ?? "").replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]/g, "");
+  return !bare.includes(";") && !/--|\/\*/.test(bare);
 }
 
 // A drop needs no `PRAGMA optimize`: no plan gains an index to cost.
