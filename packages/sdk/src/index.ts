@@ -236,6 +236,9 @@ export type DbaChange = {
         afterMeanMs: number;
         beforeRowsRead: number;
         afterRowsRead: number;
+        // A `drop_index` judged on a write: the rows written per run it saved.
+        beforeRowsWritten?: number;
+        afterRowsWritten?: number;
       }
     | { verdict: "unmeasured"; reason: string }
     | null;

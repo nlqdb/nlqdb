@@ -357,6 +357,157 @@ describe("the attach door on a local D1", () => {
     );
   });
 
+  // Playbook kind 1 through the jobs on a D1 (`GLOBAL-043` item 8): the
+  // `dba_observe` job proposes a drop for each index no window plan names, the
+  // verb applies it (its stored `sqlite_master.sql` passes the D1 DDL check; a
+  // tampered inverse doesn't), and the `dba_verify` job keeps the one whose
+  // writes got cheaper and reverts the one whose read regressed (injected) —
+  // no caller. Prints D1 rows written per insert before → after the kept drop.
+  it("the jobs drop a D1's unused indexes, keep one and revert a regression", async () => {
+    const d = await deps(`${APP}
+      CREATE TABLE events (id INTEGER PRIMARY KEY, kind TEXT, at INTEGER);
+      CREATE INDEX events_kind_idx ON events (kind);
+      CREATE INDEX "events_at_idx" ON events (at DESC);
+      CREATE TABLE logs (id INTEGER PRIMARY KEY, level TEXT, msg TEXT);
+      CREATE INDEX logs_level_idx ON logs (level);
+    `);
+    const seq = (n: number) =>
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})`;
+    await rowsRead(
+      d.fetchFn,
+      `${seq(500)} INSERT INTO events (kind, at) SELECT 'k' || (i % 20), i FROM n`,
+    );
+    await rowsRead(
+      d.fetchFn,
+      `${seq(500)} INSERT INTO logs (level, msg) SELECT 'info', 'm' || i FROM n`,
+    );
+    // One text as D1's analytics record it: values stripped to `?`, per-run
+    // `rows_read` / `rows_written` from D1's own meta over fresh literals.
+    let k = 0;
+    const measure = async (query: string, sql: (k: number) => string, calls: number) => {
+      let read = 0;
+      let written = 0;
+      for (let r = 0; r < 5; r++) {
+        const res = await d.fetchFn("https://d1.test/query", {
+          method: "POST",
+          body: JSON.stringify({ batch: [{ sql: sql(++k) }] }),
+        });
+        const { result } = (await res.json()) as {
+          result: { meta: { rows_read: number; rows_written: number } }[];
+        };
+        read += result[0]?.meta.rows_read ?? 0;
+        written += result[0]?.meta.rows_written ?? 0;
+      }
+      return {
+        query,
+        calls,
+        meanMs: 0.5,
+        rowsRead: read / 5,
+        rowsReturned: 1,
+        rowsWritten: written / 5,
+        totalRowsRead: (read / 5) * calls,
+      } satisfies D1QueryInsight;
+    };
+    const window = () =>
+      Promise.all([
+        measure(
+          "INSERT INTO events (kind, at) VALUES (?, ?)",
+          (n) => `INSERT INTO events (kind, at) VALUES ('k${n % 20}', ${1000 + n})`,
+          900,
+        ),
+        measure(
+          "SELECT id FROM events WHERE kind = ?",
+          (n) => `SELECT id FROM events WHERE kind = 'k${n % 20}'`,
+          300,
+        ),
+        measure(
+          "INSERT INTO logs (level, msg) VALUES (?, ?)",
+          (n) => `INSERT INTO logs (level, msg) VALUES ('info', 'n${n}')`,
+          400,
+        ),
+        measure(
+          "SELECT id, msg FROM logs ORDER BY id DESC LIMIT ?",
+          () => "SELECT id, msg FROM logs ORDER BY id DESC LIMIT 20",
+          200,
+        ),
+      ]);
+    const before = await window();
+    d.readD1Insights = async () => before;
+    const result = await attach(d);
+    if (!result.ok) throw new Error(result.message);
+    const [observed] = await observeDue(d, Math.floor(Date.now() / 1000));
+    const drops = (await listProposals(d.d1, result.dbId, "user_synth")).filter(
+      (p) => observed?.proposalIds.includes(p.id) && p.kind === "drop_index",
+    );
+    expect(drops.map((p) => `${p.table}(${p.columns}) ${p.ddl}`)).toEqual([
+      'events(at) DROP INDEX "events_at_idx"',
+      'logs(level) DROP INDEX "logs_level_idx"',
+    ]);
+
+    const apply = (id: number) =>
+      decideProposal(d, { id, tenantId: "user_synth", decidedBy: "sk_live:synth", verb: "apply" });
+    // A drop whose inverse is not one CREATE INDEX of that index never runs.
+    const [kept, reverted] = drops as [(typeof drops)[number], (typeof drops)[number]];
+    const { results: stored } = await d.d1
+      .prepare("SELECT proposal FROM dba_changes WHERE id = ?")
+      .bind(kept.id)
+      .all<{ proposal: string }>();
+    const original = stored[0]?.proposal as string;
+    const proposal = JSON.parse(original) as { inverse: string };
+    for (const inverse of [
+      `${proposal.inverse}; DROP TABLE users`,
+      'CREATE INDEX "events_kind_idx" ON events (at)',
+      "CREATE INDEX events_at_idx ON users (email)",
+    ]) {
+      await d.d1
+        .prepare("UPDATE dba_changes SET proposal = ? WHERE id = ?")
+        .bind(JSON.stringify({ ...proposal, inverse }), kept.id)
+        .run();
+      await expect(apply(kept.id)).rejects.toThrow(/failed the D1 DDL check/);
+    }
+    await d.d1
+      .prepare("UPDATE dba_changes SET proposal = ? WHERE id = ?")
+      .bind(original, kept.id)
+      .run();
+    for (const p of drops) {
+      expect(await apply(p.id)).toMatchObject({ ok: true, proposal: { status: "applied" } });
+    }
+    const indexes = async () =>
+      (
+        await d.buildD1Batch?.(D1_TARGET)([
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('events', 'logs') ORDER BY name",
+        ])
+      )?.[0]?.map((r) => r["name"]);
+    expect(await indexes()).toEqual(["events_kind_idx"]);
+
+    // 72 h on: the inserts write a row less; the logs read is injected 3×.
+    const after = await window();
+    const injected = after.map((i) =>
+      i.query.startsWith("SELECT id, msg FROM logs") ? { ...i, rowsRead: i.rowsRead * 3 } : i,
+    );
+    d.readD1Insights = async () => injected;
+    const verified = await verifyDue(d, Math.floor(Date.now() / 1000) + VERIFY_WINDOW_SEC + 60);
+    expect(verified.map((v) => `${v.id}:${v.verification.verdict}`)).toEqual([
+      `${kept.id}:keep`,
+      `${reverted.id}:revert`,
+    ]);
+    const keptV = verified[0]?.verification as {
+      beforeRowsWritten: number;
+      afterRowsWritten: number;
+    };
+    expect(keptV.afterRowsWritten).toBeLessThan(keptV.beforeRowsWritten);
+    expect(await indexes()).toEqual(["events_kind_idx", "logs_level_idx"]);
+    const { results: rows } = await d.d1
+      .prepare("SELECT status FROM dba_changes WHERE id IN (?, ?) ORDER BY id")
+      .bind(kept.id, reverted.id)
+      .all<{ status: string }>();
+    expect(rows.map((r) => r.status)).toEqual(["applied", "reverted"]);
+    // biome-ignore lint/suspicious/noConsole: the playbook reading belongs in the CI log
+    console.log(
+      `Playbook kind 1 (synthetic, D1, dba_observe + verbs + dba_verify): ${drops.length} drops proposed with no caller, 1 kept, 1 reverted on an injected read regression; rows written per events insert ${keptV.beforeRowsWritten} → ${keptV.afterRowsWritten}`,
+    );
+  });
+
   it("a malformed id is refused before any request; nothing is recorded", async () => {
     const d = await deps(APP);
     const before = userD1.requests();

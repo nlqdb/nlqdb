@@ -12,7 +12,8 @@
 //
 // On a D1 the DDL runs over the REST client (`applyD1Proposal`) with the
 // sealed token triple; no counters are kept: Cloudflare keeps the query
-// insights, so verify reads the hours after the apply (`verifyD1Applied`).
+// insights, so verify reads the hours after the apply (`verifyD1Applied`) —
+// a `drop_index` re-read on its table's texts from the window it was proposed in.
 //
 // A Postgres apply also keeps the cumulative counters of the fingerprints its
 // verify judges (`verify_from`, by fingerprint: a `create_index`'s one, a
@@ -221,7 +222,6 @@ function judgedFingerprints(proposal: Proposal): string[] {
 // can't be read: the apply stands, verify says unmeasured.
 async function applyOn(deps: DecideDeps, row: Row, proposal: Proposal): Promise<VerifyFrom | null> {
   if (row.engine === "d1") {
-    if (proposal.kind !== "create_index") throw new Error(`no D1 apply for ${proposal.kind}`);
     await applyD1Proposal((await attachedD1(deps, row)).batch, proposal);
     return null;
   }
@@ -344,8 +344,9 @@ async function verifyRow(deps: DecideDeps, row: DueRow): Promise<Verification> {
 // names no query text, so it is judged without a request.
 async function verifyD1Row(deps: DecideDeps, row: DueRow, nowSec: number): Promise<Verification> {
   const proposal = JSON.parse(row.proposal) as Proposal;
-  if (proposal.kind !== "create_index") throw new Error(`no D1 verify for ${proposal.kind}`);
-  if (!proposal.evidence.d1Workload) return judgeD1Applied(proposal, []);
+  if (proposal.kind === "create_index" && !proposal.evidence.d1Workload) {
+    return judgeD1Applied(proposal, []);
+  }
   if (!deps.kek) throw new Error("sealing unconfigured");
   await validate(row.id, proposal, "d1");
   const { target, batch } = await attachedD1(deps, row);

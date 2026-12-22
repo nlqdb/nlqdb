@@ -71,6 +71,9 @@ func fakeDBA(t *testing.T, engine string) (*httptest.Server, map[int64]string, *
 					row["status"] = "reverted"
 					row["verification"] = map[string]any{"verdict": "revert", "query": "q", "beforeMeanMs": 1.2, "afterMeanMs": 4.0, "beforeRowsRead": 4999.0, "afterRowsRead": 4999.0}
 				}
+				if id == 3 && status[id] == "applied" { // a D1 drop kept on a write
+					row["verification"] = map[string]any{"verdict": "keep", "query": "q", "beforeMeanMs": 0.5, "afterMeanMs": 0.5, "beforeRowsRead": 0.0, "afterRowsRead": 0.0, "beforeRowsWritten": 3.0, "afterRowsWritten": 2.0}
+				}
 				rows = append(rows, row)
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"changes": rows})
@@ -178,7 +181,7 @@ func TestAttachDoorWalk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proposals: %v (stderr=%q)", err, errBuf)
 	}
-	for _, want := range []string{"#1  applied, verify: keep (p95 2 → 0.1 ms)", "#2  reverted, verify: revert (mean 1.2 → 4 ms, rows read 4999 → 4999)", "#5  rejected"} {
+	for _, want := range []string{"#1  applied, verify: keep (p95 2 → 0.1 ms)", "#2  reverted, verify: revert (mean 1.2 → 4 ms, rows read 4999 → 4999)", "#3  applied, verify: keep (mean 0.5 → 0.5 ms, rows read 0 → 0, rows written 3 → 2)", "#5  rejected"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("proposals stdout missing %q; got %q", want, out)
 		}

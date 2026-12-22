@@ -232,7 +232,10 @@ type Verification struct {
 	AfterMeanMs    *float64 `json:"afterMeanMs,omitempty"`
 	BeforeRowsRead *float64 `json:"beforeRowsRead,omitempty"`
 	AfterRowsRead  *float64 `json:"afterRowsRead,omitempty"`
-	Reason         string   `json:"reason,omitempty"`
+	// A D1 drop judged on a write: the rows written per run it saved.
+	BeforeRowsWritten *float64 `json:"beforeRowsWritten,omitempty"`
+	AfterRowsWritten  *float64 `json:"afterRowsWritten,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
 }
 
 // DecideResult mirrors the SDK's DecideProposalResult (POST
