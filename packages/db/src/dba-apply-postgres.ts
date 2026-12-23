@@ -7,6 +7,7 @@
 // More than 10 % worse reverts — always, whoever approved the apply; the
 // inverse is the one stored on the proposal, never re-derived.
 
+import { OWNS_AUTOVACUUM } from "./dba-observe-postgres-autovacuum.ts";
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
 import type {
   AutovacuumProposal,
@@ -133,6 +134,7 @@ export function judgeTuned(
 // building it again would fail on its taken name.
 export function applyProposal(query: PostgresQueryFn, proposal: PostgresProposal): Promise<void> {
   return withDbaSpan("db.apply", `apply_${proposal.kind}`, proposal.schema, async () => {
+    if (proposal.kind === "tune_autovacuum") await assertNoOwnAutovacuum(query, proposal);
     try {
       await query(proposal.ddl, []);
     } catch (err) {
@@ -141,6 +143,22 @@ export function applyProposal(query: PostgresQueryFn, proposal: PostgresProposal
       throw err;
     }
   });
+}
+
+// A tune's `RESET` is its exact inverse only while the table has no setting
+// of its own; the owner may have set one since the observe window.
+const OWNS_AUTOVACUUM_SQL = `
+SELECT 1 FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relname = $2 AND ${OWNS_AUTOVACUUM}`;
+
+async function assertNoOwnAutovacuum(query: PostgresQueryFn, proposal: AutovacuumProposal) {
+  const { rows } = await query(OWNS_AUTOVACUUM_SQL, [proposal.schema, proposal.table]);
+  if (rows.length) {
+    throw new Error(
+      `${proposal.schema}.${proposal.table} has its own autovacuum setting now; not applied, so the owner's choice stands.`,
+    );
+  }
 }
 
 // Judges an applied proposal and, on a regression, runs its inverse before

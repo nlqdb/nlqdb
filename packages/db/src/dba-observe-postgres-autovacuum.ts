@@ -26,6 +26,12 @@ const MIN_DEAD_ROWS = 1000;
 
 const percent = (fraction: number) => Math.round(fraction * 1000) / 10;
 
+// The table `c` carries its own scale factor or `autovacuum_enabled`.
+export const OWNS_AUTOVACUUM = `EXISTS (
+    SELECT 1 FROM pg_catalog.unnest(c.reloptions) o
+    WHERE o LIKE 'autovacuum\\_vacuum\\_scale\\_factor=%' OR o LIKE 'autovacuum\\_enabled=%'
+  )`;
+
 const TABLES_SQL = `
 SELECT c.relname AS table_name,
        s.n_live_tup::float8 AS live,
@@ -39,10 +45,7 @@ JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relkind = 'r'
   AND pg_catalog.current_setting('autovacuum') = 'on'
   AND pg_catalog.current_setting('autovacuum_vacuum_scale_factor')::float8 > $2
-  AND NOT EXISTS (
-    SELECT 1 FROM unnest(c.reloptions) o
-    WHERE o LIKE 'autovacuum\\_vacuum\\_scale\\_factor=%' OR o LIKE 'autovacuum\\_enabled=%'
-  )
+  AND NOT ${OWNS_AUTOVACUUM}
 ORDER BY c.relname`;
 
 // The tables whose dead rows outran autovacuum, most dead rows first.

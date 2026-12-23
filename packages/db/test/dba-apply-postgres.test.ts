@@ -257,3 +257,24 @@ describe("verifyApplied on a tune", () => {
     expect(kept.ran).toEqual([]);
   });
 });
+
+describe("applyProposal on a tune", () => {
+  it("sets the scale factor once the table is checked for a setting of its own", async () => {
+    const p = tune([], []);
+    const r = recorder();
+    await applyProposal(r.query, p);
+    expect(r.ran).toHaveLength(2);
+    expect(r.ran[1]).toBe(p.ddl);
+  });
+
+  it("applies nothing when the owner has set one since the observe window", async () => {
+    const p = tune([], []);
+    const ran: string[] = [];
+    const query: PostgresQueryFn = async (sql) => {
+      ran.push(sql);
+      return { rows: [{ "?column?": 1 }], rowCount: 1 };
+    };
+    await expect(applyProposal(query, p)).rejects.toThrow(/own autovacuum setting/);
+    expect(ran).not.toContain(p.ddl);
+  });
+});
