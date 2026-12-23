@@ -18,7 +18,7 @@ import { type AutovacuumProposal, autovacuumProposal } from "./dba-proposal.ts";
 import { withObserveSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
 
-export const TUNED_SCALE_FACTOR = 0.02;
+const TUNED_SCALE_FACTOR = 0.02;
 // Half the default trigger: dead rows this common are past what a 0.02 table
 // would ever hold, and a small table's few dead rows cost no read anything.
 const MIN_DEAD_SHARE = 0.1;

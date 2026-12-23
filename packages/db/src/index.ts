@@ -105,16 +105,9 @@ export {
   observeD1Workload,
 } from "./dba-observe-d1-workload.ts";
 export { observePostgresCatalog } from "./dba-observe-postgres.ts";
-export {
-  observeAutovacuumLag,
-  TUNED_SCALE_FACTOR,
-} from "./dba-observe-postgres-autovacuum.ts";
+export { observeAutovacuumLag } from "./dba-observe-postgres-autovacuum.ts";
 export type { IndexScanSnapshot } from "./dba-observe-postgres-unused.ts";
-export {
-  observeUnusedIndexes,
-  snapshotIndexScans,
-  tableFingerprints,
-} from "./dba-observe-postgres-unused.ts";
+export { observeUnusedIndexes, snapshotIndexScans } from "./dba-observe-postgres-unused.ts";
 export type {
   FingerprintWindow,
   StatementCounters,
