@@ -96,7 +96,7 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   write fingerprints (8,394 calls) kept it up. `GLOBAL-043` item 10 allows
   ONE applied index on the spike, so a drop needs your yes. The loop drops it
   `CONCURRENTLY`, judges its writes and rebuilds it from its stored
-  definition on a read regression (proven on synthetic DBs, runs 355–358).
+  definition on a read regression (proven on a synthetic Postgres, runs 355–356).
 - **Ask:** recommended (a) — kind 1, real-DB proof · KPI B on a real DB ·
   replica scans unseen, revert covers · stay read-only. Options: (a) allow
   this one drop, CI applies and judges it; (b) keep the spike read-only.

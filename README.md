@@ -197,13 +197,14 @@ One loop — observe → propose → apply → verify → revert — on your Pos
 - ~ Postgres spike — one index proposed, applied and measured (before/after
   p95) on a real-traffic database (the spike DB attaches read-only in CI,
   first proposal in 2.2–3.7 s; its one applied index kept at the 72 h
-  verify and still holding at 228 h, hot-fingerprint p95 est. 65.2 → 2.0 ms;
-  pass/fail is the founder's call)
+  verify, hot-fingerprint p95 est. 65.2 → 2.0 ms at 228 h, 18.6 ms at
+  1,038 h; pass/fail is the founder's call)
 - ~ D1 attach on the real rateme12 — the dogfood (attached read-only in
-  CI, 11 catalog proposals in ~0.4 s; Tier 1 now plans its joins too and
-  finds no missing index, so its first applied change waits on a workload
-  change or a new proposal kind)
-- ◯ The playbook — unused-index drops, bloat, retypes, partitioning,
+  CI, 11 catalog proposals in ~0.4 s; Tier 1 plans its joins too and
+  proposed its first missing index in run 359, not yet applied)
+- ~ The playbook — unused-index drops (proposed, applied, judged and
+  reverted on synthetic Postgres and D1; read-only on the spike, 1 drop
+  proposed, and on rateme12, 0), then bloat, retypes, partitioning,
   retention, placement
 
 ### Phase 0 — Foundations ✓

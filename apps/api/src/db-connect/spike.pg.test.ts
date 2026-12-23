@@ -7,8 +7,9 @@
 // spike DB — introspection, Tier 0's catalog reads, one `pg_stat_statements` read and
 // `EXPLAIN` (no ANALYZE) for Tier 1. The secret's role can write, so every
 // statement also runs in a server-side READ ONLY transaction. Playbook kind 1
-// reads here too: the drops `observeUnusedIndexes` would propose over the same
-// cumulative window (an index with 0 scans since the stats reset). The one write is
+// reads here too: the drops `observeUnusedIndexes` would propose for an index
+// with 0 scans since the database's stats reset, its table's writes read from
+// `pg_stat_statements` (whose own reset may differ). The one write is
 // the second case's: with `SPIKE_APPLY=1` it runs `spike-apply.ts`, which
 // applies the spike's ONE index and measures it after (`GLOBAL-043` item 10).
 //
@@ -261,7 +262,7 @@ describe.skipIf(!url)("the attach door on the spike Postgres, then its one index
       const unscanned = [...scans.values()].filter((n) => n === 0).length;
       // biome-ignore lint/suspicious/noConsole: the playbook kind 1 reading belongs in the CI log
       console.log(
-        `Unused-index drops (spike, since the stats reset ${ageS == null ? "(never reset)" : `${(Number(ageS) / 86_400).toFixed(1)} d ago`}): ${scans.size} droppable, ${unscanned} unscanned, ${drops.length} proposed (an unscanned index on a table no fingerprint names is skipped)`,
+        `Unused-index drops (spike, since ${ageS == null ? "the stats began (never reset)" : `the stats reset ${(Number(ageS) / 86_400).toFixed(1)} d ago`}): ${scans.size} droppable, ${unscanned} unscanned, ${drops.length} proposed (an unscanned index on a table no fingerprint names is skipped)`,
       );
       for (const d of drops) {
         const writeCalls = d.evidence.writes.reduce((n, w) => n + w.calls, 0);
