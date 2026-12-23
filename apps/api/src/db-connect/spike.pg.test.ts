@@ -6,7 +6,9 @@
 // nothing is recorded in production, and the attach writes nothing to the
 // spike DB — introspection, Tier 0's catalog reads, one `pg_stat_statements` read and
 // `EXPLAIN` (no ANALYZE) for Tier 1. The secret's role can write, so every
-// statement also runs in a server-side READ ONLY transaction. The one write is
+// statement also runs in a server-side READ ONLY transaction. Playbook kind 1
+// reads here too: the drops `observeUnusedIndexes` would propose over the same
+// cumulative window (an index with 0 scans since the stats reset). The one write is
 // the second case's: with `SPIKE_APPLY=1` it runs `spike-apply.ts`, which
 // applies the spike's ONE index and measures it after (`GLOBAL-043` item 10).
 //
@@ -19,7 +21,9 @@ import {
   type CreateIndexProposal,
   newTier1Funnel,
   observePostgresWorkload,
+  observeUnusedIndexes,
   openByoPostgres,
+  snapshotIndexScans,
   snapshotPostgresStatements,
   statementWindow,
 } from "@nlqdb/db";
@@ -240,6 +244,30 @@ describe.skipIf(!url)("the attach door on the spike Postgres, then its one index
         // biome-ignore lint/suspicious/noConsole: the per-schema Tier 1 reading belongs in the CI log
         console.log(
           `Tier 1 (spike, other app schema #${++i}): ${p.length} proposals; funnel ${JSON.stringify(f)}`,
+        );
+      }
+
+      // Playbook kind 1, read-only: the window is cumulative since the stats
+      // reset, so "unused" is an index scanned 0 times since then. Counts only.
+      const scans = await snapshotIndexScans(conn.query, "public");
+      const sinceReset = new Map([...scans.keys()].map((oid) => [oid, 0]));
+      const drops = await observeUnusedIndexes(conn.query, "public", sinceReset, window);
+      const { rows: reset } = await conn.query(
+        `SELECT extract(epoch FROM now() - stats_reset)::float8 AS age_s
+         FROM pg_catalog.pg_stat_database WHERE datname = current_database()`,
+        [],
+      );
+      const ageS = reset[0]?.["age_s"];
+      const unscanned = [...scans.values()].filter((n) => n === 0).length;
+      // biome-ignore lint/suspicious/noConsole: the playbook kind 1 reading belongs in the CI log
+      console.log(
+        `Unused-index drops (spike, since the stats reset ${ageS == null ? "(never reset)" : `${(Number(ageS) / 86_400).toFixed(1)} d ago`}): ${scans.size} droppable, ${unscanned} unscanned, ${drops.length} proposed (an unscanned index on a table no fingerprint names is skipped)`,
+      );
+      for (const d of drops) {
+        const writeCalls = d.evidence.writes.reduce((n, w) => n + w.calls, 0);
+        // biome-ignore lint/suspicious/noConsole: the playbook kind 1 reading belongs in the CI log
+        console.log(
+          `Unused-index drop (spike): ${d.columns.length} key column(s), ${Math.round(d.evidence.indexBytes / 1024)} kB; table ≈ ${d.evidence.rowEstimate} rows; ${d.evidence.writes.length} write fingerprints (${writeCalls} calls), ${d.evidence.reads.length} read fingerprints`,
         );
       }
 
