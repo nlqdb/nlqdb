@@ -247,14 +247,34 @@ describe("judgeTuned", () => {
 });
 
 describe("verifyApplied on a tune", () => {
+  // Answers the still-tuned check with a row while `tuned`, then records.
+  const db = (tuned: boolean) => {
+    const ran: string[] = [];
+    const query: PostgresQueryFn = async (sql, params) => {
+      ran.push(sql);
+      const hit = tuned && params.length === 3;
+      return { rows: hit ? [{ "?column?": 1 }] : [], rowCount: hit ? 1 : 0 };
+    };
+    return { ran, query };
+  };
+
   it("resets the table on a regression, and runs nothing otherwise", async () => {
     const p = tune([seen("r", 2)], []);
-    const regressed = recorder();
+    const regressed = db(true);
     expect((await verifyApplied(regressed.query, p, [window("r", 5)])).verdict).toBe("revert");
-    expect(regressed.ran).toEqual([p.inverse]);
-    const kept = recorder();
+    expect(regressed.ran.at(-1)).toBe(p.inverse);
+    const kept = db(true);
     await verifyApplied(kept.query, p, [window("r", 2)]);
     expect(kept.ran).toEqual([]);
+  });
+
+  it("resets nothing when the owner has changed the scale factor since the tune", async () => {
+    const p = tune([seen("r", 2)], []);
+    const changed = db(false);
+    await expect(verifyApplied(changed.query, p, [window("r", 5)])).rejects.toThrow(
+      /changed since the tune/,
+    );
+    expect(changed.ran).not.toContain(p.inverse);
   });
 });
 

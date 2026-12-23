@@ -318,11 +318,13 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
   // Playbook kind 2 (`GLOBAL-043` item 8). A queue table's updates leave 13 %
   // of it dead — under the default trigger (50 + 0.2 × 20,000 rows), so
   // autovacuum never comes. The daemon's naptime drops to 1 s for this case
-  // only, so the tune's effect lands inside the test.
+  // only, so the tune's effect lands inside the test. Its reads count a key
+  // range through the primary key: index-only once vacuum marks the updated
+  // pages all-visible, a heap fetch per row until then.
   it("proposes an autovacuum tune for a table whose dead rows outran the trigger; tuned, autovacuum clears them and verify keeps it; a regression resets it", async () => {
     const JOBS = "dba_synth.jobs";
     const UPDATE = `UPDATE ${JOBS} SET attempts = attempts + 1 WHERE id BETWEEN $1 AND $2`;
-    const READ = `SELECT count(*) FROM ${JOBS} WHERE attempts = $1`;
+    const READ = `SELECT count(*) FROM ${JOBS} WHERE id <= $1`;
     const flush = () => conn.query("SELECT pg_stat_force_next_flush()", []);
     const stats = async () => {
       const { rows } = await conn.query(
@@ -334,10 +336,9 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     };
     const deadShare = ({ live, dead }: { live: number; dead: number }) =>
       `${((100 * dead) / (live + dead)).toFixed(1)} %`;
-    let from = 1;
-    const runWindow = async (reads: number) => {
-      for (let i = 0; i < 45; i++, from += 100) await conn.query(UPDATE, [from, from + 99]);
-      for (let i = 0; i < reads; i++) await conn.query(READ, [i % 3]);
+    const runWindow = async (updates: number) => {
+      for (let i = 0; i < updates; i++) await conn.query(UPDATE, [i * 100 + 1, i * 100 + 100]);
+      for (let i = 0; i < 100; i++) await conn.query(READ, [4500 - (i % 3)]);
       await flush();
     };
     const window = async (run: () => Promise<void>) => {
@@ -365,7 +366,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     await conn.query("SELECT pg_reload_conf()", []);
     try {
       await conn.query("SELECT pg_stat_statements_reset()", []);
-      const before = await window(() => runWindow(100));
+      const before = await window(() => runWindow(45));
       // A full naptime passes: the default trigger still leaves the dead rows.
       await new Promise((r) => setTimeout(r, 2_000));
       const lagging = await stats();
@@ -390,7 +391,9 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
       console.log(
         `KPI B (synthetic, tune_autovacuum) jobs dead share: ${deadShare(lagging)} → ${deadShare(tuned)} (autovacuum runs ${lagging.runs} → ${tuned.runs})`,
       );
-      const v = await verifyApplied(conn.query, tune, await window(() => runWindow(100)));
+      // The reads rerun alone: an update in the window would land a 1 s-naptime
+      // vacuum inside it — a cost a 72 h window amortises.
+      const v = await verifyApplied(conn.query, tune, await window(() => runWindow(0)));
       // biome-ignore lint/suspicious/noConsole: the KPI B reading belongs in the CI log
       console.log(`KPI B (synthetic, tune_autovacuum) jobs: ${JSON.stringify(v)}`);
       expect(v.verdict).toBe("keep");
@@ -402,7 +405,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
         await conn.query(`SET ${knob} = 0`, []);
       }
       const regressed = await window(async () => {
-        for (let i = 0; i < 30; i++) await conn.query(READ, [i % 3]);
+        for (let i = 0; i < 30; i++) await conn.query(READ, [4500 - (i % 3)]);
         await flush();
       });
       await conn.query("RESET ALL", []);

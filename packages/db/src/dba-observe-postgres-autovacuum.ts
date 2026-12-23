@@ -70,13 +70,12 @@ export function observeAutovacuumLag(
       const live = Number(r["live"]);
       const dead = Number(r["dead"]);
       const from = Number(r["server_scale"]);
-      const pct = Math.round((100 * dead) / (live + dead));
       return [
         autovacuumProposal({
           schema,
           table,
           scaleFactor: { from, to: TUNED_SCALE_FACTOR },
-          reason: `${pct} % of the rows in ${table} are dead (${dead} of ${live + dead}): autovacuum waits for ${percent(from)} % of a table to die; at ${percent(TUNED_SCALE_FACTOR)} % it clears them before its reads wade through them.`,
+          reason: `${percent(dead / (live + dead))} % of the rows in ${table} are dead (${dead} of ${live + dead}): autovacuum waits for ${percent(from)} % of a table to die; at ${percent(TUNED_SCALE_FACTOR)} % it clears them before its reads wade through them.`,
           evidence: {
             rowEstimate: Number(r["row_estimate"]),
             tableBytes: Number(r["table_bytes"]),

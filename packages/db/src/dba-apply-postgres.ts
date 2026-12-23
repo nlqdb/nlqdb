@@ -161,6 +161,23 @@ async function assertNoOwnAutovacuum(query: PostgresQueryFn, proposal: Autovacuu
   }
 }
 
+// After the apply the owner may have set the scale factor by hand; `RESET`
+// would erase their value, not nlqdb's.
+const STILL_TUNED_SQL = `
+SELECT 1 FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = $1 AND c.relname = $2 AND c.reloptions @> ARRAY[$3::text]`;
+
+async function assertStillTuned(query: PostgresQueryFn, proposal: AutovacuumProposal) {
+  const own = `autovacuum_vacuum_scale_factor=${proposal.scaleFactor.to}`;
+  const { rows } = await query(STILL_TUNED_SQL, [proposal.schema, proposal.table, own]);
+  if (!rows.length) {
+    throw new Error(
+      `${proposal.schema}.${proposal.table}'s autovacuum scale factor changed since the tune; not reset, so the owner's choice stands.`,
+    );
+  }
+}
+
 // Judges an applied proposal and, on a regression, runs its inverse before
 // returning — the revert is part of verify, so no caller can skip it. A drop's
 // inverse is a `CONCURRENTLY` rebuild: one that fails past its catalog entry
@@ -185,6 +202,7 @@ export function verifyApplied(
           : judgeApplied(proposal, after);
     span.setAttribute("nlqdb.dba.verdict", v.verdict);
     if (v.verdict !== "revert") return v;
+    if (proposal.kind === "tune_autovacuum") await assertStillTuned(query, proposal);
     try {
       await query(proposal.inverse, []);
     } catch (err) {
