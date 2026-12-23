@@ -71,6 +71,9 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   ROADMAP's spike `/blog` post. Options: (a) **pass** — 33×
   p95 est. over 4,627 calls; (b) **fail** — evidence kept, nothing deleted.
   Reply in chat; the agent records it in [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
+- **Re-read 12-23 (run 360, 1,037.7 h after the apply):** 23,678 calls
+  since, mean 2.476 ms, **p95 est. 18.646 ms** — still keep (3.5× under
+  65.214 ms), but the 33× of 11-19 has not held.
 
 ## Confirm the playbook starts before the spike call
 
@@ -83,6 +86,21 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   rateme12 · work wasted if spike fails · keep nulling. Options: (a) keep
   building kinds now; (b) gate § 3 on the pass (one-line revert). Reply in
   chat.
+
+## Allow one unused-index drop on the spike Postgres
+
+- **Type:** decision · ⏱ ~1 min · since 2026-12-23
+- **Done so far:** run 360 runs playbook kind 1 read-only on the spike
+  (CI's `spike-attach` job): **1 drop proposed** — a 1-column, 32 kB index
+  on a ≈ 170-row table, 0 scans in the 119 d since the stats reset, while 8
+  write fingerprints (8,394 calls) kept it up. `GLOBAL-043` item 10 allows
+  ONE applied index on the spike, so a drop needs your yes. The loop drops it
+  `CONCURRENTLY`, judges its writes and rebuilds it from its stored
+  definition on a read regression (proven on synthetic DBs, runs 355–358).
+- **Ask:** recommended (a) — kind 1, real-DB proof · KPI B on a real DB ·
+  replica scans unseen, revert covers · stay read-only. Options: (a) allow
+  this one drop, CI applies and judges it; (b) keep the spike read-only.
+  Reply in chat.
 
 ## Attach the shared account's other D1 apps as dogfood workloads
 
