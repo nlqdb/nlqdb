@@ -321,7 +321,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
   // only, so the tune's effect lands inside the test. Its reads count a key
   // range through the primary key: index-only once vacuum marks the updated
   // pages all-visible, a heap fetch per row until then.
-  it("proposes an autovacuum tune for a table whose dead rows outran the trigger; tuned, autovacuum clears them and verify keeps it; a regression resets it", async () => {
+  it("proposes an autovacuum tune for a table whose dead rows pile up under the trigger; tuned, autovacuum clears them and verify keeps it; a regression resets it", async () => {
     const JOBS = "dba_synth.jobs";
     const UPDATE = `UPDATE ${JOBS} SET attempts = attempts + 1 WHERE id BETWEEN $1 AND $2`;
     const READ = `SELECT count(*) FROM ${JOBS} WHERE id <= $1`;
