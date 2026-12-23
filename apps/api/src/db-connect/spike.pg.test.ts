@@ -9,7 +9,7 @@
 // statement also runs in a server-side READ ONLY transaction. Playbook kind 1
 // reads here too: the drops `observeUnusedIndexes` would propose for an index
 // with 0 scans since the database's stats reset, its table's writes read from
-// `pg_stat_statements` (whose own reset may differ). The one write is
+// `pg_stat_statements` (whose own reset may differ; both are logged). The one write is
 // the second case's: with `SPIKE_APPLY=1` it runs `spike-apply.ts`, which
 // applies the spike's ONE index and measures it after (`GLOBAL-043` item 10).
 //

@@ -92,15 +92,16 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
 - **Type:** decision · ⏱ ~1 min · since 2026-12-23
 - **Done so far:** run 360 runs playbook kind 1 read-only on the spike
   (CI's `spike-attach` job): **1 drop proposed** — a 1-column, 32 kB index
-  on a ≈ 170-row table, 0 scans in the 119 d since the stats reset, while 8
-  write fingerprints (8,394 calls) kept it up. `GLOBAL-043` item 10 allows
+  on a ≈ 170-row table, 0 scans in the 119 d since the stats reset (or
+  since its build, if later), while 8 write fingerprints (8,394 calls in
+  `pg_stat_statements`' 110 d) kept it up. `GLOBAL-043` item 10 allows
   ONE applied index on the spike, so a drop needs your yes. The loop drops it
   `CONCURRENTLY`, judges its writes and rebuilds it from its stored
   definition on a read regression (proven on a synthetic Postgres, runs 355–356).
 - **Ask:** recommended (a) — kind 1, real-DB proof · KPI B on a real DB ·
-  replica scans unseen, revert covers · stay read-only. Options: (a) allow
-  this one drop, CI applies and judges it; (b) keep the spike read-only.
-  Reply in chat.
+  tiny gain; replica scans unseen · stay read-only. The revert covers a
+  missed read. Options: (a) allow this one drop, CI applies and judges it;
+  (b) keep the spike read-only. Reply in chat.
 
 ## Attach the shared account's other D1 apps as dogfood workloads
 
