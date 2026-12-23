@@ -79,7 +79,7 @@ export function snapshotIndexScans(
   });
 }
 
-// Each table's fingerprints are kept in the proposal for verify; past this
+// Each table's fingerprints are kept in a proposal for verify; past this
 // many per side, the heaviest stay — a bound on the ledger row.
 const MAX_EVIDENCE = 20;
 // Statements are classified by their first keyword, past any leading comment
@@ -89,7 +89,7 @@ const WRITE = new RegExp(`${LEAD}(?:INSERT|UPDATE|DELETE|MERGE)\\b`, "i");
 // Utility statements (`ANALYZE t`, `VACUUM t`, `COPY t`, another index build)
 // name the table without reading it through an index, and catalog reads —
 // nlqdb's own snapshots among them — name it only as a column or alias: their
-// run-to-run jitter would revert a drop that changed nothing.
+// run-to-run jitter would revert a change that did nothing to them.
 const READ = new RegExp(`${LEAD}(?:SELECT|WITH|TABLE|VALUES)\\b`, "i");
 const CATALOG = /\bpg_(?:catalog|stat_statements)\b/i;
 
@@ -99,6 +99,25 @@ const evidence = (w: FingerprintWindow): WorkloadEvidence => ({
   meanMs: w.meanMs,
   p95EstimateMs: w.p95EstimateMs,
 });
+
+// The app's reads and writes of `table` in the window, heaviest first as the
+// window lists them — what a table-level change's verify re-reads. `writeCalls`
+// counts every write, not only the kept ones.
+export function tableFingerprints(
+  window: FingerprintWindow[],
+  table: string,
+): { reads: WorkloadEvidence[]; writes: WorkloadEvidence[]; writeCalls: number } {
+  const onTable = window.filter(
+    (w) => !CATALOG.test(w.query) && namedRelations(w.query).includes(table),
+  );
+  const writes = onTable.filter((w) => WRITE.test(w.query));
+  const reads = onTable.filter((w) => READ.test(w.query));
+  return {
+    reads: reads.slice(0, MAX_EVIDENCE).map(evidence),
+    writes: writes.slice(0, MAX_EVIDENCE).map(evidence),
+    writeCalls: writes.reduce((n, w) => n + w.calls, 0),
+  };
+}
 
 // The indexes unused between `before` and now on a table the window touched,
 // largest first — the most upkeep saved — each with the fingerprints naming
@@ -117,15 +136,10 @@ export function observeUnusedIndexes(
     span.setAttribute("nlqdb.dba.unused", unused.length);
     const proposals = unused.flatMap((r) => {
       const table = String(r["table_name"]);
-      const onTable = window.filter(
-        (w) => !CATALOG.test(w.query) && namedRelations(w.query).includes(table),
-      );
-      const writes = onTable.filter((w) => WRITE.test(w.query));
-      const reads = onTable.filter((w) => READ.test(w.query));
+      const { reads, writes, writeCalls } = tableFingerprints(window, table);
       if (writes.length + reads.length === 0) return [];
       const index = String(r["index_name"]);
       const columns = JSON.parse(String(r["columns"])) as string[];
-      const writeCalls = writes.reduce((n, w) => n + w.calls, 0);
       return [
         dropIndexProposal({
           schema,
@@ -138,8 +152,8 @@ export function observeUnusedIndexes(
             rowEstimate: Number(r["row_estimate"]),
             tableBytes: Number(r["table_bytes"]),
             indexBytes: Number(r["index_bytes"]),
-            reads: reads.slice(0, MAX_EVIDENCE).map(evidence),
-            writes: writes.slice(0, MAX_EVIDENCE).map(evidence),
+            reads,
+            writes,
           },
         }),
       ];

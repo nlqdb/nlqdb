@@ -5,7 +5,8 @@
 // `kind` is the discriminant of one union (`SK-MIGRATE-003`); adding a kind is
 // a union member, a compiler arm and an inverse — nothing else.
 // `createIndexProposal` renders Postgres DDL, `createD1IndexProposal` SQLite's;
-// `dropIndexProposal` renders Postgres's drop, `dropD1IndexProposal` SQLite's.
+// `dropIndexProposal` renders Postgres's drop, `dropD1IndexProposal` SQLite's;
+// `autovacuumProposal` is Postgres only (SQLite has no vacuum daemon).
 
 import { quoteIdent } from "./render-byo-postgres.ts";
 
@@ -71,6 +72,31 @@ export type DropIndexProposal = {
     reads: WorkloadEvidence[];
     writes: WorkloadEvidence[];
     d1Workload?: { reads: D1QueryEvidence[]; writes: D1QueryEvidence[] };
+  };
+};
+
+// Playbook kind 2 (`GLOBAL-043` item 8): a table whose dead rows pile up under
+// the server's vacuum trigger (`threshold + scale_factor × rows`, 0.2 by
+// default: a fifth of the table dead before autovacuum starts). The proposal
+// lowers the table's own scale factor so autovacuum keeps up; verify re-reads
+// its table's fingerprints — the reads are the gain, any read or write more
+// than 10 % slower (the extra vacuum work lands on both) reverts.
+export type AutovacuumProposal = {
+  kind: "tune_autovacuum";
+  tier: 1;
+  schema: string;
+  table: string;
+  scaleFactor: { from: number; to: number };
+  ddl: string;
+  inverse: string;
+  reason: string;
+  evidence: {
+    rowEstimate: number;
+    tableBytes: number;
+    liveRows: number;
+    deadRows: number;
+    reads: WorkloadEvidence[];
+    writes: WorkloadEvidence[];
   };
 };
 
@@ -189,5 +215,22 @@ export function dropD1IndexProposal(
     schema: "main",
     ddl: `DROP INDEX ${quoteIdent(p.index)}`,
     inverse: indexSql,
+  };
+}
+
+// `SET` and `RESET` of an autovacuum storage parameter take a SHARE UPDATE
+// EXCLUSIVE lock — the app's reads and writes run on. Proposed only where the
+// table has no scale factor of its own, so `RESET` restores exactly what was
+// there: the server's setting.
+export function autovacuumProposal(
+  p: Omit<AutovacuumProposal, "kind" | "tier" | "ddl" | "inverse">,
+): AutovacuumProposal {
+  const table = `${quoteIdent(p.schema)}.${quoteIdent(p.table)}`;
+  return {
+    kind: "tune_autovacuum",
+    tier: 1,
+    ...p,
+    ddl: `ALTER TABLE ${table} SET (autovacuum_vacuum_scale_factor = ${p.scaleFactor.to})`,
+    inverse: `ALTER TABLE ${table} RESET (autovacuum_vacuum_scale_factor)`,
   };
 }

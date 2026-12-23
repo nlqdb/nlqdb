@@ -5,7 +5,7 @@
 // It also prints KPI A on the synthetic DB (attach → first proposal, in ms),
 // the Tier 1 hot fingerprints' p95 estimate before / after their index (KPI B)
 // and the injected regression's auto-revert (KPI C); then the same for playbook
-// kind 1, unused-index drops.
+// kind 1, unused-index drops, and kind 2, autovacuum tunes.
 
 import { readFileSync } from "node:fs";
 import postgres from "postgres";
@@ -14,6 +14,7 @@ import {
   applyProposal,
   type FingerprintWindow,
   newTier1Funnel,
+  observeAutovacuumLag,
   observePostgresCatalog,
   observePostgresWorkload,
   observeUnusedIndexes,
@@ -313,4 +314,107 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     await conn.query("DELETE FROM dba_synth.deployments WHERE id >= 100000", []);
     await conn.query("DELETE FROM dba_synth.memberships WHERE tenant_id = 1 AND user_id <= 50", []);
   }, 60_000);
+
+  // Playbook kind 2 (`GLOBAL-043` item 8). A queue table's updates leave 13 %
+  // of it dead — under the default trigger (50 + 0.2 × 20,000 rows), so
+  // autovacuum never comes. The daemon's naptime drops to 1 s for this case
+  // only, so the tune's effect lands inside the test.
+  it("proposes an autovacuum tune for a table whose dead rows outran the trigger; tuned, autovacuum clears them and verify keeps it; a regression resets it", async () => {
+    const JOBS = "dba_synth.jobs";
+    const UPDATE = `UPDATE ${JOBS} SET attempts = attempts + 1 WHERE id BETWEEN $1 AND $2`;
+    const READ = `SELECT count(*) FROM ${JOBS} WHERE attempts = $1`;
+    const flush = () => conn.query("SELECT pg_stat_force_next_flush()", []);
+    const stats = async () => {
+      const { rows } = await conn.query(
+        "SELECT n_live_tup::float8 AS live, n_dead_tup::float8 AS dead, autovacuum_count::float8 AS runs FROM pg_catalog.pg_stat_all_tables WHERE schemaname = $1 AND relname = 'jobs'",
+        [SCHEMA],
+      );
+      const r = rows[0] ?? {};
+      return { live: Number(r["live"]), dead: Number(r["dead"]), runs: Number(r["runs"]) };
+    };
+    const deadShare = ({ live, dead }: { live: number; dead: number }) =>
+      `${((100 * dead) / (live + dead)).toFixed(1)} %`;
+    let from = 1;
+    const runWindow = async (reads: number) => {
+      for (let i = 0; i < 45; i++, from += 100) await conn.query(UPDATE, [from, from + 99]);
+      for (let i = 0; i < reads; i++) await conn.query(READ, [i % 3]);
+      await flush();
+    };
+    const window = async (run: () => Promise<void>) => {
+      const start = await snapshotPostgresStatements(conn.query, SCHEMA);
+      await run();
+      return statementWindow(start, await snapshotPostgresStatements(conn.query, SCHEMA));
+    };
+    const reloptions = async () =>
+      (
+        await conn.query(
+          "SELECT c.reloptions::text AS o FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = 'jobs'",
+          [SCHEMA],
+        )
+      ).rows[0]?.["o"] ?? null;
+
+    await conn.query(
+      `CREATE TABLE ${JOBS} (id bigint PRIMARY KEY, attempts int NOT NULL DEFAULT 0)`,
+      [],
+    );
+    await conn.query(`INSERT INTO ${JOBS} (id) SELECT g FROM generate_series(1, 20000) g`, []);
+    await flush();
+    await conn.query(`VACUUM ANALYZE ${JOBS}`, []);
+    await flush();
+    await conn.query("ALTER SYSTEM SET autovacuum_naptime = 1", []);
+    await conn.query("SELECT pg_reload_conf()", []);
+    try {
+      await conn.query("SELECT pg_stat_statements_reset()", []);
+      const before = await window(() => runWindow(100));
+      // A full naptime passes: the default trigger still leaves the dead rows.
+      await new Promise((r) => setTimeout(r, 2_000));
+      const lagging = await stats();
+      expect(lagging.runs).toBe(0);
+      const proposals = await observeAutovacuumLag(conn.query, SCHEMA, before);
+      expect(proposals.map((p) => p.table)).toEqual(["jobs"]);
+      const [tune] = proposals;
+      if (!tune) throw new Error("no proposal to apply");
+      expect(tune.evidence.deadRows).toBeGreaterThanOrEqual(1000);
+      expect(tune.evidence.writes.map((w) => w.calls)).toEqual([45]);
+      expect(tune.evidence.reads.map((r) => r.calls)).toEqual([100]);
+
+      // Kept: tuned, autovacuum clears the dead rows, the same workload reruns.
+      await applyProposal(conn.query, tune);
+      expect(await reloptions()).toBe("{autovacuum_vacuum_scale_factor=0.02}");
+      for (let i = 0; i < 60 && (await stats()).runs === 0; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      const tuned = await stats();
+      expect(tuned.runs).toBeGreaterThan(0);
+      // biome-ignore lint/suspicious/noConsole: the kind-2 reading belongs in the CI log
+      console.log(
+        `KPI B (synthetic, tune_autovacuum) jobs dead share: ${deadShare(lagging)} → ${deadShare(tuned)} (autovacuum runs ${lagging.runs} → ${tuned.runs})`,
+      );
+      const v = await verifyApplied(conn.query, tune, await window(() => runWindow(100)));
+      // biome-ignore lint/suspicious/noConsole: the KPI B reading belongs in the CI log
+      console.log(`KPI B (synthetic, tune_autovacuum) jobs: ${JSON.stringify(v)}`);
+      expect(v.verdict).toBe("keep");
+      expect(await reloptions()).toBe("{autovacuum_vacuum_scale_factor=0.02}");
+
+      // Reverted: a read of its table regressed — injected, JIT forced on its
+      // runs, as in the index cases above. The stored inverse resets the table.
+      for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
+        await conn.query(`SET ${knob} = 0`, []);
+      }
+      const regressed = await window(async () => {
+        for (let i = 0; i < 30; i++) await conn.query(READ, [i % 3]);
+        await flush();
+      });
+      await conn.query("RESET ALL", []);
+      const r = await verifyApplied(conn.query, tune, regressed);
+      // biome-ignore lint/suspicious/noConsole: the KPI C reading belongs in the CI log
+      console.log(`KPI C (synthetic, tune_autovacuum, injected regression): ${JSON.stringify(r)}`);
+      expect(r.verdict).toBe("revert");
+      expect(await reloptions()).toBe(null);
+    } finally {
+      await conn.query("ALTER SYSTEM RESET autovacuum_naptime", []);
+      await conn.query("SELECT pg_reload_conf()", []);
+      await conn.query(`DROP TABLE IF EXISTS ${JOBS}`, []);
+    }
+  }, 90_000);
 });

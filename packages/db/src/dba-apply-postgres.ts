@@ -9,6 +9,7 @@
 
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
 import type {
+  AutovacuumProposal,
   CreateIndexProposal,
   DropIndexProposal,
   Proposal,
@@ -63,16 +64,22 @@ export function judgeApplied(
   };
 }
 
-// Pure: a `drop_index` verdict. The drop is judged on the fingerprints of its
-// table that ran in both windows: any read more than 10 % slower reverts (the
-// worst one is reported); otherwise it is kept on its heaviest write — the
-// upkeep it saved — or, with no write rerun, its heaviest read.
-export function judgeDropped(
-  proposal: DropIndexProposal,
+// The proposals the Postgres loop applies: the ledger's union and the kinds
+// still proven by direct call before they join it.
+export type PostgresProposal = Proposal | AutovacuumProposal;
+
+// Pure: the verdict on a table-level change from the fingerprints of its table
+// that ran in both windows: any `guard` fingerprint more than 10 % slower
+// reverts (the worst one is reported); otherwise it is kept on its heaviest
+// `gain` fingerprint — what the change was for — or, with none rerun, its
+// heaviest guard.
+function judgeOnTable(
+  guard: WorkloadEvidence[],
+  gain: WorkloadEvidence[],
   after: FingerprintWindow[],
 ): PostgresVerification {
   const now = new Map(after.map((w) => [w.fingerprint, w]));
-  // Each fingerprint of the side that reran, heaviest first in the window after.
+  // Each fingerprint that reran, heaviest first in the window after.
   const rerun = (side: WorkloadEvidence[]) =>
     side
       .flatMap((b) => {
@@ -80,12 +87,12 @@ export function judgeDropped(
         return a ? [{ b, a }] : [];
       })
       .sort((x, y) => y.a.calls - x.a.calls);
-  const reads = rerun(proposal.evidence.reads);
-  const ratio = ({ a, b }: (typeof reads)[number]) => a.p95EstimateMs / b.p95EstimateMs;
-  const worst = reads
+  const guarded = rerun(guard);
+  const ratio = ({ a, b }: (typeof guarded)[number]) => a.p95EstimateMs / b.p95EstimateMs;
+  const worst = guarded
     .filter((r) => r.a.p95EstimateMs > r.b.p95EstimateMs * REGRESSION_BOUND)
     .sort((x, y) => ratio(y) - ratio(x))[0];
-  const shown = worst ?? rerun(proposal.evidence.writes)[0] ?? reads[0];
+  const shown = worst ?? rerun(gain)[0] ?? guarded[0];
   if (!shown) {
     return { verdict: "unmeasured", reason: "no fingerprint of its table ran in both windows" };
   }
@@ -97,13 +104,34 @@ export function judgeDropped(
   };
 }
 
+// Pure: a `drop_index` verdict. Its reads guard — the index may have served
+// one the window missed — and its writes are the upkeep it saved.
+export function judgeDropped(
+  proposal: DropIndexProposal,
+  after: FingerprintWindow[],
+): PostgresVerification {
+  const { reads, writes } = proposal.evidence;
+  return judgeOnTable(reads, writes, after);
+}
+
+// Pure: a `tune_autovacuum` verdict. The extra vacuum work can slow reads and
+// writes alike, so both guard; the reads, no longer wading through dead rows,
+// are the gain.
+export function judgeTuned(
+  proposal: AutovacuumProposal,
+  after: FingerprintWindow[],
+): PostgresVerification {
+  const { reads, writes } = proposal.evidence;
+  return judgeOnTable([...reads, ...writes], reads, after);
+}
+
 // Runs the proposal's DDL. A failed `CONCURRENTLY` build leaves an invalid
 // index under the proposal's name, so its inverse clears it before the error
 // is rethrown — except when the name was already taken (42P07): that index
 // isn't this apply's to drop. A failed drop is only rethrown: the index is
 // still there (at worst marked invalid, which a retried drop clears), so
 // building it again would fail on its taken name.
-export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promise<void> {
+export function applyProposal(query: PostgresQueryFn, proposal: PostgresProposal): Promise<void> {
   return withDbaSpan("db.apply", `apply_${proposal.kind}`, proposal.schema, async () => {
     try {
       await query(proposal.ddl, []);
@@ -127,14 +155,16 @@ export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promi
 // own `CONCURRENTLY` build runs: never dropped.
 export function verifyApplied(
   query: PostgresQueryFn,
-  proposal: Proposal,
+  proposal: PostgresProposal,
   after: FingerprintWindow[],
 ): Promise<PostgresVerification> {
   return withDbaSpan("db.verify", `verify_${proposal.kind}`, proposal.schema, async (span) => {
     const v =
       proposal.kind === "drop_index"
         ? judgeDropped(proposal, after)
-        : judgeApplied(proposal, after);
+        : proposal.kind === "tune_autovacuum"
+          ? judgeTuned(proposal, after)
+          : judgeApplied(proposal, after);
     span.setAttribute("nlqdb.dba.verdict", v.verdict);
     if (v.verdict !== "revert") return v;
     try {

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   applyProposal,
+  autovacuumProposal,
   createIndexProposal,
   dropIndexProposal,
   type FingerprintWindow,
   judgeApplied,
   judgeDropped,
+  judgeTuned,
   verifyApplied,
 } from "../src/index.ts";
 import type { PostgresQueryFn } from "../src/postgres.ts";
@@ -199,5 +201,59 @@ describe("verifyApplied on a drop", () => {
     const { ran, query } = failing("42P07", true);
     await expect(verifyApplied(query, p, regressed)).rejects.toThrow("rebuild");
     expect(ran).toEqual([p.inverse]);
+  });
+});
+
+const tune = (reads: ReturnType<typeof seen>[], writes: ReturnType<typeof seen>[]) =>
+  autovacuumProposal({
+    schema: "app",
+    table: "jobs",
+    scaleFactor: { from: 0.2, to: 0.02 },
+    reason: "test",
+    evidence: { rowEstimate: 1000, tableBytes: 8192, liveRows: 900, deadRows: 100, reads, writes },
+  });
+
+describe("autovacuumProposal", () => {
+  it("sets the table's own scale factor, and resets it to the server's", () => {
+    const p = tune([], []);
+    expect(p.ddl).toBe('ALTER TABLE "app"."jobs" SET (autovacuum_vacuum_scale_factor = 0.02)');
+    expect(p.inverse).toBe('ALTER TABLE "app"."jobs" RESET (autovacuum_vacuum_scale_factor)');
+  });
+});
+
+describe("judgeTuned", () => {
+  it("keeps on the heaviest rerun read, reads and writes held within 10 %", () => {
+    const p = tune([seen("r1", 2), seen("r2", 2)], [seen("w", 1)]);
+    const after = [window("r1", 1.5, 5), window("r2", 1.8, 50), window("w", 1.1)];
+    expect(judgeTuned(p, after)).toEqual({
+      verdict: "keep",
+      fingerprint: "r2",
+      beforeP95Ms: 2,
+      afterP95Ms: 1.8,
+    });
+  });
+
+  it("reverts on a write past 10 % — the extra vacuum work lands on writes too", () => {
+    const p = tune([seen("r", 2)], [seen("w", 1)]);
+    expect(judgeTuned(p, [window("r", 1), window("w", 1.2)])).toMatchObject({
+      verdict: "revert",
+      fingerprint: "w",
+    });
+  });
+
+  it("claims nothing when no fingerprint of its table reran", () => {
+    expect(judgeTuned(tune([seen("r", 2)], []), [window("x", 9)]).verdict).toBe("unmeasured");
+  });
+});
+
+describe("verifyApplied on a tune", () => {
+  it("resets the table on a regression, and runs nothing otherwise", async () => {
+    const p = tune([seen("r", 2)], []);
+    const regressed = recorder();
+    expect((await verifyApplied(regressed.query, p, [window("r", 5)])).verdict).toBe("revert");
+    expect(regressed.ran).toEqual([p.inverse]);
+    const kept = recorder();
+    await verifyApplied(kept.query, p, [window("r", 2)]);
+    expect(kept.ran).toEqual([]);
   });
 });
