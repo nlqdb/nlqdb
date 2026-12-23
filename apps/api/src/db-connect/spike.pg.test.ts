@@ -249,20 +249,23 @@ describe.skipIf(!url)("the attach door on the spike Postgres, then its one index
       }
 
       // Playbook kind 1, read-only: the window is cumulative since the stats
-      // reset, so "unused" is an index scanned 0 times since then. Counts only.
+      // reset (or the index's build, if later), so "unused" is 0 scans since then. Counts only.
       const scans = await snapshotIndexScans(conn.query, "public");
       const sinceReset = new Map([...scans.keys()].map((oid) => [oid, 0]));
       const drops = await observeUnusedIndexes(conn.query, "public", sinceReset, window);
+      // Both resets, since the scans and the writes are cumulative from different ones.
       const { rows: reset } = await conn.query(
-        `SELECT extract(epoch FROM now() - stats_reset)::float8 AS age_s
-         FROM pg_catalog.pg_stat_database WHERE datname = current_database()`,
+        `SELECT extract(epoch FROM now() - d.stats_reset)::float8 AS scans_s,
+                (SELECT extract(epoch FROM now() - stats_reset)::float8 FROM pg_stat_statements_info) AS statements_s
+         FROM pg_catalog.pg_stat_database d WHERE d.datname = current_database()`,
         [],
       );
-      const ageS = reset[0]?.["age_s"];
+      const since = (s: unknown) =>
+        s == null ? "never reset" : `reset ${(Number(s) / 86_400).toFixed(1)} d ago`;
       const unscanned = [...scans.values()].filter((n) => n === 0).length;
       // biome-ignore lint/suspicious/noConsole: the playbook kind 1 reading belongs in the CI log
       console.log(
-        `Unused-index drops (spike, since ${ageS == null ? "the stats began (never reset)" : `the stats reset ${(Number(ageS) / 86_400).toFixed(1)} d ago`}): ${scans.size} droppable, ${unscanned} unscanned, ${drops.length} proposed (an unscanned index on a table no fingerprint names is skipped)`,
+        `Unused-index drops (spike, index scans ${since(reset[0]?.["scans_s"])}, statements ${since(reset[0]?.["statements_s"])}): ${scans.size} droppable, ${unscanned} unscanned, ${drops.length} proposed (an unscanned index on a table no fingerprint names is skipped)`,
       );
       for (const d of drops) {
         const writeCalls = d.evidence.writes.reduce((n, w) => n + w.calls, 0);
