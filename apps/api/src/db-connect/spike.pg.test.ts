@@ -9,7 +9,8 @@
 // statement also runs in a server-side READ ONLY transaction. Playbook kind 1
 // reads here too: the drops `observeUnusedIndexes` would propose for an index
 // with 0 scans since the database's stats reset, its table's writes read from
-// `pg_stat_statements` (whose own reset may differ; both are logged). The one write is
+// `pg_stat_statements` (whose own reset may differ; both are logged). Kind 2
+// too: the tables `observeAutovacuumLag` would tune and their dead shares. The one write is
 // the second case's: with `SPIKE_APPLY=1` it runs `spike-apply.ts`, which
 // applies the spike's ONE index and measures it after (`GLOBAL-043` item 10).
 //
@@ -21,6 +22,7 @@ import { promises as dns } from "node:dns";
 import {
   type CreateIndexProposal,
   newTier1Funnel,
+  observeAutovacuumLag,
   observePostgresWorkload,
   observeUnusedIndexes,
   openByoPostgres,
@@ -272,6 +274,34 @@ describe.skipIf(!url)("the attach door on the spike Postgres, then its one index
         // biome-ignore lint/suspicious/noConsole: the playbook kind 1 reading belongs in the CI log
         console.log(
           `Unused-index drop (spike): ${d.columns.length} key column(s), ${Math.round(d.evidence.indexBytes / 1024)} kB; table ≈ ${d.evidence.rowEstimate} rows; ${d.evidence.writes.length} write fingerprints (${writeCalls} calls), ${d.evidence.reads.length} read fingerprints`,
+        );
+      }
+
+      // Playbook kind 2, read-only: the tunes `observeAutovacuumLag` would
+      // propose now, beside the server's settings. Counts and shares only.
+      const tunes = await observeAutovacuumLag(conn.query, "public", window);
+      const { rows: av } = await conn.query(
+        `SELECT pg_catalog.current_setting('autovacuum') AS on_off,
+                pg_catalog.current_setting('autovacuum_vacuum_scale_factor') AS scale,
+                pg_catalog.current_setting('autovacuum_vacuum_threshold') AS threshold,
+                count(*) FILTER (WHERE s.n_live_tup + s.n_dead_tup > 0)::int AS tables,
+                count(*) FILTER (WHERE s.n_dead_tup >= 1000
+                  AND s.n_dead_tup >= 0.1 * (s.n_live_tup + s.n_dead_tup))::int AS lagging,
+                max(s.n_dead_tup::float8 / NULLIF(s.n_live_tup + s.n_dead_tup, 0))::float8 AS max_share
+         FROM pg_catalog.pg_stat_user_tables s WHERE s.schemaname = 'public'`,
+        [],
+      );
+      const pct = (f: number) => `${(100 * f).toFixed(1)} %`;
+      const a = av[0] ?? {};
+      // biome-ignore lint/suspicious/noConsole: the playbook kind 2 reading belongs in the CI log
+      console.log(
+        `Autovacuum tunes (spike, autovacuum ${a["on_off"]}, scale factor ${a["scale"]}, threshold ${a["threshold"]}): ${a["tables"]} tables with rows, ${a["lagging"]} ≥ 10 % and ≥ 1,000 dead, max dead share ${pct(Number(a["max_share"] ?? 0))}, ${tunes.length} proposed (a lagging table no fingerprint names, or one with its own setting, is skipped)`,
+      );
+      for (const t of tunes) {
+        const { liveRows, deadRows, tableBytes, reads, writes } = t.evidence;
+        // biome-ignore lint/suspicious/noConsole: the playbook kind 2 reading belongs in the CI log
+        console.log(
+          `Autovacuum tune (spike): dead share ${pct(deadRows / (liveRows + deadRows))} (${deadRows} of ${liveRows + deadRows} rows), ${Math.round(tableBytes / 1024)} kB; ${reads.length} read fingerprints, ${writes.length} write fingerprints`,
         );
       }
 
