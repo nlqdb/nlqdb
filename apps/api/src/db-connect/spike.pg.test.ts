@@ -21,6 +21,8 @@
 import { promises as dns } from "node:dns";
 import {
   type CreateIndexProposal,
+  MIN_DEAD_ROWS,
+  MIN_DEAD_SHARE,
   newTier1Funnel,
   observeAutovacuumLag,
   observePostgresWorkload,
@@ -285,17 +287,17 @@ describe.skipIf(!url)("the attach door on the spike Postgres, then its one index
                 pg_catalog.current_setting('autovacuum_vacuum_scale_factor') AS scale,
                 pg_catalog.current_setting('autovacuum_vacuum_threshold') AS threshold,
                 count(*) FILTER (WHERE s.n_live_tup + s.n_dead_tup > 0)::int AS tables,
-                count(*) FILTER (WHERE s.n_dead_tup >= 1000
-                  AND s.n_dead_tup >= 0.1 * (s.n_live_tup + s.n_dead_tup))::int AS lagging,
+                count(*) FILTER (WHERE s.n_dead_tup >= $1::int8
+                  AND s.n_dead_tup >= $2::float8 * (s.n_live_tup + s.n_dead_tup))::int AS lagging,
                 max(s.n_dead_tup::float8 / NULLIF(s.n_live_tup + s.n_dead_tup, 0))::float8 AS max_share
          FROM pg_catalog.pg_stat_user_tables s WHERE s.schemaname = 'public'`,
-        [],
+        [MIN_DEAD_ROWS, MIN_DEAD_SHARE],
       );
       const pct = (f: number) => `${(100 * f).toFixed(1)} %`;
       const a = av[0] ?? {};
       // biome-ignore lint/suspicious/noConsole: the playbook kind 2 reading belongs in the CI log
       console.log(
-        `Autovacuum tunes (spike, autovacuum ${a["on_off"]}, scale factor ${a["scale"]}, threshold ${a["threshold"]}): ${a["tables"]} tables with rows, ${a["lagging"]} ≥ 10 % and ≥ 1,000 dead, max dead share ${pct(Number(a["max_share"] ?? 0))}, ${tunes.length} proposed (a lagging table no fingerprint names, or one with its own setting, is skipped)`,
+        `Autovacuum tunes (spike, autovacuum ${a["on_off"]}, scale factor ${a["scale"]}, threshold ${a["threshold"]}): ${a["tables"]} tables with rows, ${a["lagging"]} ≥ ${100 * MIN_DEAD_SHARE} % and ≥ ${MIN_DEAD_ROWS.toLocaleString("en-US")} dead, max dead share ${pct(Number(a["max_share"] ?? 0))}, ${tunes.length} proposed (a lagging table no fingerprint names, or one with its own setting, is skipped)`,
       );
       for (const t of tunes) {
         const { liveRows, deadRows, tableBytes, reads, writes } = t.evidence;
