@@ -304,7 +304,8 @@ export function validateCompiledDdl(statements: string[]): DdlValidationResult {
 // `DROP INDEX CONCURRENTLY` of that index without `CASCADE`, so it may never
 // reach another object. A `tune_autovacuum` (kind 2) sets one table's
 // `autovacuum_vacuum_scale_factor` to a fraction and its inverse resets that
-// one parameter on the same table — no other storage parameter, no TOAST one.
+// one parameter on the same table — no other storage parameter, no TOAST one,
+// no database-qualified name and no `pg_` schema (Postgres reserves the prefix).
 export function validateProposalDdl(p: {
   kind: "create_index" | "drop_index" | "tune_autovacuum";
   ddl: string;
@@ -361,6 +362,8 @@ function checkScaleFactor(
     !value ||
     !schema ||
     !table ||
+    alter.relation?.catalogname !== undefined ||
+    schema.startsWith("pg_") ||
     checkRangeVar(alter.relation as RangeVar)
   ) {
     return {
