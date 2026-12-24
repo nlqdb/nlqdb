@@ -302,16 +302,78 @@ export function validateCompiledDdl(statements: string[]): DdlValidationResult {
 // never `UNIQUE`, which would refuse the app's writes, nor `IF NOT EXISTS`,
 // which would adopt an index the app already has. The drop is one
 // `DROP INDEX CONCURRENTLY` of that index without `CASCADE`, so it may never
-// reach another object.
+// reach another object. A `tune_autovacuum` (kind 2) sets one table's
+// `autovacuum_vacuum_scale_factor` to a fraction and its inverse resets that
+// one parameter on the same table — no other storage parameter, no TOAST one,
+// no database-qualified name and no `pg_` schema (Postgres reserves the prefix).
 export function validateProposalDdl(p: {
-  kind: "create_index" | "drop_index";
+  kind: "create_index" | "drop_index" | "tune_autovacuum";
   ddl: string;
   inverse: string;
 }): DdlValidationResult {
+  if (p.kind === "tune_autovacuum") {
+    const set = checkScaleFactor(p.ddl, "AT_SetRelOptions");
+    if (!set.ok) return set;
+    const reset = checkScaleFactor(p.inverse, "AT_ResetRelOptions");
+    if (!reset.ok) return reset;
+    if (reset.schema !== set.schema || reset.table !== set.table) {
+      return {
+        ok: false,
+        reason: "destructive_verb",
+        statement: p.inverse,
+        details: { want: `RESET on ${set.schema}.${set.table}` },
+      };
+    }
+    return { ok: true };
+  }
   const [build, drop] = p.kind === "drop_index" ? [p.inverse, p.ddl] : [p.ddl, p.inverse];
   const built = checkIndexBuild(build);
   if (!built.ok) return built;
   return checkIndexDrop(drop, built.schema, built.name);
+}
+
+const SCALE_FACTOR = "autovacuum_vacuum_scale_factor";
+
+function checkScaleFactor(
+  statement: string,
+  subtype: "AT_SetRelOptions" | "AT_ResetRelOptions",
+): { ok: true; schema: string; table: string } | (DdlValidationResult & { ok: false }) {
+  const parsed = parseOne(statement);
+  if (!parsed.ok) return parsed;
+  const alter = (parsed.stmt as { AlterTableStmt?: AlterTableStmt } | undefined)?.AlterTableStmt;
+  const cmd = (alter?.cmds?.length === 1 ? alter.cmds[0] : undefined) as
+    | { AlterTableCmd?: AlterTableCmd }
+    | undefined;
+  const items = (cmd?.AlterTableCmd?.def as { List?: { items?: Node[] } } | undefined)?.List?.items;
+  const def = (items?.length === 1 ? items[0] : undefined) as
+    | { DefElem?: { defname?: string; defnamespace?: string; arg?: Node } }
+    | undefined;
+  const fval = (def?.DefElem?.arg as { Float?: { fval?: string } } | undefined)?.Float?.fval;
+  const fraction = Number(fval);
+  const value =
+    subtype === "AT_SetRelOptions" ? fraction > 0 && fraction < 1 : def?.DefElem?.arg === undefined;
+  const schema = alter?.relation?.schemaname;
+  const table = alter?.relation?.relname;
+  if (
+    alter?.objtype !== "OBJECT_TABLE" ||
+    cmd?.AlterTableCmd?.subtype !== subtype ||
+    def?.DefElem?.defname !== SCALE_FACTOR ||
+    def.DefElem.defnamespace !== undefined ||
+    !value ||
+    !schema ||
+    !table ||
+    alter.relation?.catalogname !== undefined ||
+    schema.startsWith("pg_") ||
+    checkRangeVar(alter.relation as RangeVar)
+  ) {
+    return {
+      ok: false,
+      reason: "destructive_verb",
+      statement,
+      details: { want: `AlterTableStmt ${subtype} (${SCALE_FACTOR})` },
+    };
+  }
+  return { ok: true, schema, table };
 }
 
 function checkIndexBuild(

@@ -6,10 +6,12 @@
 // Postgres: `pg_stat_statements` counters diffed against the snapshot kept last
 // time, so the first read only keeps a baseline; the indexes' `idx_scan`
 // counts ride beside it, and an index none of the window used is a
-// `drop_index` (playbook kind 1, item 8). D1: Cloudflare already keeps
-// the query insights (31 days), so the first read proposes from the day before
-// the attach; `observe_from` keeps the ISO hour the next window starts at. A
-// D1 index no plan of the window's texts names is its `drop_index`.
+// `drop_index` (playbook kind 1, item 8); a table of the window whose dead rows
+// pile up under autovacuum's trigger is a `tune_autovacuum` (kind 2). D1:
+// Cloudflare already keeps the query insights (31 days), so the first read
+// proposes from the day before the attach; `observe_from` keeps the ISO hour
+// the next window starts at. A D1 index no plan of the window's texts names is
+// its `drop_index`.
 // A proposal whose DDL the DB already has a ledger row for — proposed,
 // applied, rejected or reverted — is skipped: a reject or a revert is never
 // re-proposed.
@@ -17,6 +19,7 @@
 import {
   type IndexScanSnapshot,
   isD1ProposalDdl,
+  observeAutovacuumLag,
   observeD1UnusedIndexes,
   observeD1Workload,
   observePostgresWorkload,
@@ -158,7 +161,8 @@ async function observePostgres(deps: DecideDeps, row: DueRow): Promise<Observed>
     const drops = before.indexScans
       ? await observeUnusedIndexes(query, "public", scansBefore, window)
       : [];
-    return { next, proposals: [...creates, ...drops] };
+    const tunes = await observeAutovacuumLag(query, "public", window);
+    return { next, proposals: [...creates, ...drops, ...tunes] };
   });
 }
 

@@ -125,7 +125,8 @@ export const JOBS: Job[] = [
   {
     // GLOBAL-043 item 7 (Tier 1) — the scheduled observer: reads each attached
     // Postgres or D1 DB's workload once a day and records the window's
-    // `create_index` and `drop_index` proposals. :48, off the ticks the other jobs share.
+    // `create_index`, `drop_index` and (Postgres) `tune_autovacuum` proposals.
+    // :48, off the ticks the other jobs share.
     name: "dba_observe",
     when: hourlyAt(48),
     // Stamped with the scheduled minute, not wall-clock: a tick that starts a

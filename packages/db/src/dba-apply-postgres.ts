@@ -65,10 +65,6 @@ export function judgeApplied(
   };
 }
 
-// The proposals the Postgres loop applies: the ledger's union and the kinds
-// still proven by direct call before they join it.
-export type PostgresProposal = Proposal | AutovacuumProposal;
-
 // Pure: the verdict on a table-level change from the fingerprints of its table
 // that ran in both windows: any `guard` fingerprint more than 10 % slower
 // reverts (the worst one is reported); otherwise it is kept on its heaviest
@@ -132,7 +128,7 @@ export function judgeTuned(
 // isn't this apply's to drop. A failed drop is only rethrown: the index is
 // still there (at worst marked invalid, which a retried drop clears), so
 // building it again would fail on its taken name.
-export function applyProposal(query: PostgresQueryFn, proposal: PostgresProposal): Promise<void> {
+export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promise<void> {
   return withDbaSpan("db.apply", `apply_${proposal.kind}`, proposal.schema, async () => {
     if (proposal.kind === "tune_autovacuum") await assertNoOwnAutovacuum(query, proposal);
     try {
@@ -168,14 +164,10 @@ SELECT 1 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relname = $2 AND c.reloptions @> ARRAY[$3::text]`;
 
-async function assertStillTuned(query: PostgresQueryFn, proposal: AutovacuumProposal) {
+async function isStillTuned(query: PostgresQueryFn, proposal: AutovacuumProposal) {
   const own = `autovacuum_vacuum_scale_factor=${proposal.scaleFactor.to}`;
   const { rows } = await query(STILL_TUNED_SQL, [proposal.schema, proposal.table, own]);
-  if (!rows.length) {
-    throw new Error(
-      `${proposal.schema}.${proposal.table}'s autovacuum scale factor changed since the tune; not reset, so the owner's choice stands.`,
-    );
-  }
+  return rows.length > 0;
 }
 
 // Judges an applied proposal and, on a regression, runs its inverse before
@@ -190,7 +182,7 @@ async function assertStillTuned(query: PostgresQueryFn, proposal: AutovacuumProp
 // own `CONCURRENTLY` build runs: never dropped.
 export function verifyApplied(
   query: PostgresQueryFn,
-  proposal: PostgresProposal,
+  proposal: Proposal,
   after: FingerprintWindow[],
 ): Promise<PostgresVerification> {
   return withDbaSpan("db.verify", `verify_${proposal.kind}`, proposal.schema, async (span) => {
@@ -202,7 +194,14 @@ export function verifyApplied(
           : judgeApplied(proposal, after);
     span.setAttribute("nlqdb.dba.verdict", v.verdict);
     if (v.verdict !== "revert") return v;
-    if (proposal.kind === "tune_autovacuum") await assertStillTuned(query, proposal);
+    // A verdict, not a throw: the `dba_verify` job would retry a throw hourly
+    // forever, and nothing of nlqdb's is left to undo.
+    if (proposal.kind === "tune_autovacuum" && !(await isStillTuned(query, proposal))) {
+      return {
+        verdict: "unmeasured",
+        reason: `its table ran slower, but ${proposal.table}'s autovacuum scale factor was changed since the tune; not reset, so the owner's setting stands`,
+      };
+    }
     try {
       await query(proposal.inverse, []);
     } catch (err) {

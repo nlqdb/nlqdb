@@ -183,8 +183,18 @@ function Body({
   );
 }
 
-// Apply builds or drops the index `CONCURRENTLY`; verify judges it after its
-// window and runs its undo if a query got slower. A reject keeps the reason given.
+// What the Apply button says while a proposal's DDL runs.
+const APPLYING: Record<DbaChange["kind"], string> = {
+  create_table: "Applying…",
+  add_column: "Applying…",
+  create_index: "Building the index…",
+  drop_index: "Dropping the index…",
+  tune_autovacuum: "Tuning autovacuum…",
+};
+
+// Apply builds or drops the index `CONCURRENTLY`, or sets the table's
+// autovacuum scale factor; verify judges it after its window and runs its undo
+// if a query got slower. A reject keeps the reason given.
 function Decide({
   id,
   kind,
@@ -215,11 +225,7 @@ function Decide({
         disabled={busy !== null}
         onClick={() => void run("apply")}
       >
-        {busy === "apply"
-          ? kind === "drop_index"
-            ? "Dropping the index…"
-            : "Building the index…"
-          : "Apply"}
+        {busy === "apply" ? APPLYING[kind] : "Apply"}
       </button>
       <input
         className="dba__reason"
