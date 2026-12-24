@@ -75,12 +75,11 @@ describe("the attach door on a local D1", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result).toMatchObject({ engine: "d1", name: "rateme", pkLive: null });
-    expect(result.proposals.map((p) => `${p.table}(${p.columns.join(",")})#${p.id}`)).toEqual([
-      "comments(user_id)#1",
-      "likes(post_id)#2",
-      "likes(user_id)#3",
-      "posts(user_id)#4",
-    ]);
+    expect(
+      result.proposals.map(
+        (p) => `${p.table}(${("columns" in p ? p.columns : []).join(",")})#${p.id}`,
+      ),
+    ).toEqual(["comments(user_id)#1", "likes(post_id)#2", "likes(user_id)#3", "posts(user_id)#4"]);
     expect(result.schemaPreview).toContain("CREATE TABLE posts");
 
     const row = await d.d1
@@ -211,7 +210,7 @@ describe("the attach door on a local D1", () => {
     expect(windows).toEqual([{ since: "2026-11-03T09:00:00Z", until: "2026-11-04T09:00:00Z" }]);
     const ledger = await listProposals(d.d1, result.dbId, "user_synth");
     const tier1 = ledger.filter((p) => observed?.proposalIds.includes(p.id));
-    expect(tier1.map((p) => `${p.table}(${p.columns}) t${p.tier}`)).toEqual([
+    expect(tier1.map((p) => `${p.table}(${"columns" in p ? p.columns : []}) t${p.tier}`)).toEqual([
       "posts(title) t1",
       "users(email) t1",
     ]);
@@ -293,7 +292,10 @@ describe("the attach door on a local D1", () => {
     const tier1 = (await listProposals(d.d1, result.dbId, "user_synth")).filter((p) =>
       observed?.proposalIds.includes(p.id),
     );
-    expect(tier1.map((p) => `${p.table}(${p.columns})`)).toEqual(["posts(title)", "users(email)"]);
+    expect(tier1.map((p) => `${p.table}(${"columns" in p ? p.columns : []})`)).toEqual([
+      "posts(title)",
+      "users(email)",
+    ]);
     for (const p of tier1) {
       await decideProposal(d, {
         id: p.id,
@@ -439,7 +441,7 @@ describe("the attach door on a local D1", () => {
     const drops = (await listProposals(d.d1, result.dbId, "user_synth")).filter(
       (p) => observed?.proposalIds.includes(p.id) && p.kind === "drop_index",
     );
-    expect(drops.map((p) => `${p.table}(${p.columns}) ${p.ddl}`)).toEqual([
+    expect(drops.map((p) => `${p.table}(${"columns" in p ? p.columns : []}) ${p.ddl}`)).toEqual([
       'events(at) DROP INDEX "events_at_idx"',
       'logs(level) DROP INDEX "logs_level_idx"',
     ]);

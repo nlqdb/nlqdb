@@ -17,13 +17,14 @@
 //
 // A Postgres apply also keeps the cumulative counters of the fingerprints its
 // verify judges (`verify_from`, by fingerprint: a `create_index`'s one, a
-// `drop_index`'s table reads and writes); `verifyDue` (the `dba_verify` job)
-// diffs them against a fresh read once the window has passed — the p95 re-read
-// and auto-revert, `verifyApplied`.
+// `drop_index`'s or `tune_autovacuum`'s table reads and writes); `verifyDue`
+// (the `dba_verify` job) diffs them against a fresh read once the window has
+// passed — the p95 re-read and auto-revert, `verifyApplied`.
 
 import {
   applyD1Proposal,
   applyProposal,
+  type D1Proposal,
   type D1Target,
   d1RestBatch,
   isD1ProposalDdl,
@@ -163,12 +164,17 @@ export async function decideProposal(deps: DecideDeps, args: DecideArgs): Promis
 // `GLOBAL-043` item 7: only a proposal kind's own verbs run under the owner role.
 async function validate(id: number, proposal: Proposal, engine: string): Promise<void> {
   if (engine === "d1") {
-    if (!isD1ProposalDdl(proposal)) throw new Error(`proposal ${id} failed the D1 DDL check`);
+    d1Proposal(id, proposal);
     return;
   }
   const { validateProposalDdl } = await import("./ask/sql-validate-ddl.ts");
   const v = validateProposalDdl(proposal);
   if (!v.ok) throw new Error(`proposal ${id} failed the DDL validator: ${v.reason}`);
+}
+
+function d1Proposal(id: number, proposal: Proposal): D1Proposal {
+  if (!isD1ProposalDdl(proposal)) throw new Error(`proposal ${id} failed the D1 DDL check`);
+  return proposal;
 }
 
 // Opens the sealed URL, re-guards its host (`GLOBAL-035`, DNS may have moved
@@ -210,7 +216,7 @@ type VerifyFrom = Record<string, StatementCounters>;
 
 // The fingerprints verify judges the proposal on.
 function judgedFingerprints(proposal: Proposal): string[] {
-  if (proposal.kind === "drop_index") {
+  if (proposal.kind !== "create_index") {
     return [...proposal.evidence.reads, ...proposal.evidence.writes].map((w) => w.fingerprint);
   }
   const fingerprint = proposal.evidence.workload?.fingerprint;
@@ -222,7 +228,7 @@ function judgedFingerprints(proposal: Proposal): string[] {
 // can't be read: the apply stands, verify says unmeasured.
 async function applyOn(deps: DecideDeps, row: Row, proposal: Proposal): Promise<VerifyFrom | null> {
   if (row.engine === "d1") {
-    await applyD1Proposal((await attachedD1(deps, row)).batch, proposal);
+    await applyD1Proposal((await attachedD1(deps, row)).batch, d1Proposal(row.id, proposal));
     return null;
   }
   return onAttached(deps, row, async (query) => {
@@ -348,10 +354,10 @@ async function verifyD1Row(deps: DecideDeps, row: DueRow, nowSec: number): Promi
     return judgeD1Applied(proposal, []);
   }
   if (!deps.kek) throw new Error("sealing unconfigured");
-  await validate(row.id, proposal, "d1");
+  const d1 = d1Proposal(row.id, proposal);
   const { target, batch } = await attachedD1(deps, row);
   const since = Math.max(row.decidedAt + 3600, nowSec - D1_RETENTION_SEC);
   const window = { since: isoHour(since), until: isoHour(nowSec) };
   const insights = await (deps.readD1Insights ?? readD1QueryInsights)(target, window);
-  return verifyD1Applied(batch, proposal, insights);
+  return verifyD1Applied(batch, d1, insights);
 }

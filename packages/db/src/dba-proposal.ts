@@ -112,7 +112,7 @@ export type D1QueryEvidence = {
 };
 
 // The ledger's union.
-export type Proposal = CreateIndexProposal | DropIndexProposal;
+export type Proposal = CreateIndexProposal | DropIndexProposal | AutovacuumProposal;
 
 // Postgres index names share one namespace per schema and truncate past 63
 // bytes. The name is `nlqdb_` (out of the app's own naming), a readable

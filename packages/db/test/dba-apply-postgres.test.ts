@@ -268,12 +268,11 @@ describe("verifyApplied on a tune", () => {
     expect(kept.ran).toEqual([]);
   });
 
-  it("resets nothing when the owner has changed the scale factor since the tune", async () => {
+  it("resets nothing when the owner has changed the scale factor since the tune, and says so as a verdict the job records", async () => {
     const p = tune([seen("r", 2)], []);
     const changed = db(false);
-    await expect(verifyApplied(changed.query, p, [window("r", 5)])).rejects.toThrow(
-      /changed since the tune/,
-    );
+    const v = await verifyApplied(changed.query, p, [window("r", 5)]);
+    expect(v).toMatchObject({ verdict: "unmeasured", reason: /changed since the tune/ });
     expect(changed.ran).not.toContain(p.inverse);
   });
 });

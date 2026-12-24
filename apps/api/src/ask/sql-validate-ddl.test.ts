@@ -340,3 +340,33 @@ describe("validateProposalDdl on a drop_index (GLOBAL-043 item 8)", () => {
     ).toMatchObject({ ok: false, reason: "side_effect_function" });
   });
 });
+
+describe("validateProposalDdl on a tune_autovacuum (GLOBAL-043 item 8, kind 2)", () => {
+  const ok = {
+    kind: "tune_autovacuum" as const,
+    ddl: 'ALTER TABLE "public"."jobs" SET (autovacuum_vacuum_scale_factor = 0.02)',
+    inverse: 'ALTER TABLE "public"."jobs" RESET (autovacuum_vacuum_scale_factor)',
+  };
+
+  it("accepts the scale factor and its reset on the same table", () => {
+    expect(validateProposalDdl(ok)).toEqual({ ok: true });
+  });
+
+  it.each([
+    ["autovacuum switched off", { ddl: ok.ddl.replace(/\(.*\)/, "(autovacuum_enabled = false)") }],
+    ["a second parameter", { ddl: ok.ddl.replace(")", ", fillfactor = 10)") }],
+    ["a TOAST parameter", { ddl: ok.ddl.replace("(autovacuum", "(toast.autovacuum") }],
+    ["a factor of 0", { ddl: ok.ddl.replace("0.02", "0") }],
+    ["a factor past 1", { ddl: ok.ddl.replace("0.02", "5.0") }],
+    ["an unqualified table", { ddl: ok.ddl.replace('"public".', "") }],
+    ["a second command", { ddl: `${ok.ddl}, DROP COLUMN attempts` }],
+    ["an index's parameter", { ddl: ok.ddl.replace("TABLE", "INDEX") }],
+    ["a catalog table", { ddl: ok.ddl.replace('"public"', "pg_catalog") }],
+    ["a reset of another table", { inverse: ok.inverse.replace("jobs", "users") }],
+    ["a reset of every parameter", { inverse: ok.inverse.replace(")", ", fillfactor)") }],
+    ["a set as the inverse", { inverse: ok.ddl }],
+    ["a second statement", { inverse: `${ok.inverse}; DROP TABLE "public"."jobs"` }],
+  ])("rejects %s", (_, change) => {
+    expect(validateProposalDdl({ ...ok, ...change })).toMatchObject({ ok: false });
+  });
+});

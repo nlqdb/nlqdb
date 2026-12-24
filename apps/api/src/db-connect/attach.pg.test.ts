@@ -80,7 +80,9 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.proposals.map((p) => `${p.table}(${p.columns.join(",")})`)).toEqual([
+    expect(
+      result.proposals.map((p) => `${p.table}(${("columns" in p ? p.columns : []).join(",")})`),
+    ).toEqual([
       "comments(post_id)",
       "posts(author_id)",
       "deployments(tenant_id,region)",
@@ -175,7 +177,7 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     const tier1 = await listProposals(d1, result.dbId, "user_synth").then((ps) =>
       ps.filter((p) => tier1Ids.includes(p.id)),
     );
-    expect(tier1.map((p) => `${p.kind} ${p.table}(${p.columns})`)).toEqual([
+    expect(tier1.map((p) => `${p.kind} ${p.table}(${"columns" in p ? p.columns : []})`)).toEqual([
       "create_index posts(title)",
       "create_index users(email)",
       "drop_index posts(published_at)",
@@ -265,6 +267,169 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
       [names[1], "posts_author_id_idx", "posts_published_at_hash_idx"].sort(),
     );
   }, 60_000);
+});
+
+// Playbook kind 2 (`GLOBAL-043` item 8) through the jobs, on a database of
+// its own: two queue tables whose updates leave 13 % of each dead — under the
+// default trigger, so autovacuum never comes. The `dba_observe` job proposes a
+// tune for each, the verb applies both, autovacuum clears them, and the
+// `dba_verify` job keeps `jobs` on its reads and resets `tasks` on an injected
+// read regression. The daemon's naptime drops to 1 s for this case only.
+describe.skipIf(!url)("autovacuum tunes through the jobs on a synthetic Postgres", () => {
+  it("dba_observe proposes a tune per lagging table, the verb applies it, dba_verify keeps one and resets the regressed one", async () => {
+    const admin = postgres(url as string, { max: 1, onnotice: () => {} });
+    await admin.unsafe("DROP DATABASE IF EXISTS attach_tune WITH (FORCE)");
+    await admin.unsafe("CREATE DATABASE attach_tune");
+    const target = new URL(url as string);
+    target.pathname = "/attach_tune";
+    const sql = postgres(target.href, { max: 1, onnotice: () => {} });
+    const TABLES = ["jobs", "tasks"] as const;
+    for (const t of TABLES) {
+      await sql.unsafe(
+        `CREATE TABLE ${t} (id bigint PRIMARY KEY, attempts int NOT NULL DEFAULT 0)`,
+      );
+      await sql.unsafe(`INSERT INTO ${t} (id) SELECT g FROM generate_series(1, 20000) g`);
+      // The insert's counts land before VACUUM sets the live rows, not after.
+      await sql.unsafe("SELECT pg_stat_force_next_flush()");
+      await sql.unsafe(`VACUUM ANALYZE ${t}`);
+    }
+    await sql.unsafe("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
+    const d1 = sqliteD1();
+    const deps = {
+      resolve: async () => ["93.184.216.34"],
+      kek: "test-kek-this-is-a-high-entropy-string-aaaa",
+      d1,
+      randomSuffix: () => "tune01",
+      buildClickhouseQuery: () => async () => ({ rows: [] }),
+      buildPostgresQuery: () =>
+        openByoPostgres(target.href, {
+          driver: (u) => postgres(u, { max: 1, prepare: false, fetch_types: false }) as never,
+        }),
+    };
+    const attached = await connectByoDb(deps, {
+      engine: "postgres",
+      connectionUrl: "postgres://app:secret@db.example.com:5432/app",
+      tenantId: "user_synth",
+    });
+    expect(attached.ok).toBe(true);
+    if (!attached.ok) return;
+
+    const conn = deps.buildPostgresQuery();
+    const update = (t: string, n: number) =>
+      (async () => {
+        for (let i = 0; i < n; i++) {
+          await conn.query(`UPDATE ${t} SET attempts = attempts + 1 WHERE id BETWEEN $1 AND $2`, [
+            i * 100 + 1,
+            i * 100 + 100,
+          ]);
+        }
+      })();
+    const read = async (t: string, n: number) => {
+      for (let i = 0; i < n; i++) {
+        await conn.query(`SELECT count(*) FROM ${t} WHERE id <= $1`, [4500 - (i % 3)]);
+      }
+    };
+    const flush = () => conn.query("SELECT pg_stat_force_next_flush()", []);
+    const stats = async () => {
+      const r = (await sql.unsafe(
+        "SELECT relname, n_live_tup::float8 AS live, n_dead_tup::float8 AS dead, autovacuum_count::float8 AS runs FROM pg_stat_all_tables WHERE schemaname = 'public' ORDER BY relname",
+      )) as unknown as { relname: string; live: number; dead: number; runs: number }[];
+      return new Map(r.map((x) => [x.relname, x]));
+    };
+    const share = (x?: { live: number; dead: number }) =>
+      x ? `${((100 * x.dead) / (x.live + x.dead)).toFixed(1)} %` : "?";
+    const reloptions = async () =>
+      (
+        (await sql.unsafe(
+          "SELECT relname, reloptions::text AS o FROM pg_class WHERE relname = ANY($1) ORDER BY relname",
+          [[...TABLES]],
+        )) as unknown as { o: string | null }[]
+      ).map((r) => r.o);
+
+    await sql.unsafe("ALTER SYSTEM SET autovacuum_naptime = 1");
+    await sql.unsafe("SELECT pg_reload_conf()");
+    try {
+      const t0 = 1_000_000_000;
+      expect(await observeDue(deps, t0)).toEqual([{ dbId: attached.dbId, proposalIds: [] }]);
+      for (const t of TABLES) {
+        await update(t, 45);
+        await read(t, 100);
+      }
+      await flush();
+      // A full naptime passes: the default trigger still leaves the dead rows.
+      await new Promise((r) => setTimeout(r, 2_000));
+      const lagging = await stats();
+      expect(TABLES.map((t) => lagging.get(t)?.runs)).toEqual([0, 0]);
+      const [observed] = await observeDue(deps, t0 + OBSERVE_WINDOW_SEC);
+      const ids = observed?.proposalIds ?? [];
+      const tunes = await listProposals(d1, attached.dbId, "user_synth").then((ps) =>
+        ps.filter((p) => ids.includes(p.id)),
+      );
+      expect(tunes.map((p) => `${p.kind} ${p.table}`).sort()).toEqual([
+        "tune_autovacuum jobs",
+        "tune_autovacuum tasks",
+      ]);
+      for (const p of tunes) {
+        const r = await decideProposal(deps, {
+          id: p.id,
+          tenantId: "user_synth",
+          decidedBy: "sk_mcp:synth",
+          verb: "apply",
+        });
+        expect(r).toMatchObject({ ok: true, proposal: { status: "applied" } });
+      }
+      expect(await reloptions()).toEqual([
+        "{autovacuum_vacuum_scale_factor=0.02}",
+        "{autovacuum_vacuum_scale_factor=0.02}",
+      ]);
+      for (let i = 0; i < 60; i++) {
+        const now = await stats();
+        if (TABLES.every((t) => (now.get(t)?.runs ?? 0) > 0)) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      const tuned = await stats();
+      expect(TABLES.map((t) => (tuned.get(t)?.runs ?? 0) > 0)).toEqual([true, true]);
+
+      // The window: the reads rerun alone (an update would land a 1 s-naptime
+      // vacuum inside it, a cost a 72 h window amortises); `tasks`' run with
+      // JIT forced — the injected regression.
+      await read("jobs", 100);
+      for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
+        await conn.query(`SET ${knob} = 0`, []);
+      }
+      await read("tasks", 30);
+      await conn.query("RESET ALL", []);
+      await flush();
+      const nowSec = Math.floor(Date.now() / 1000);
+      const verdicts = await verifyDue(deps, nowSec + VERIFY_WINDOW_SEC);
+      await conn.close();
+      const byTable = new Map(
+        tunes.map((p) => [p.table, verdicts.find((v) => v.id === p.id)?.verification]),
+      );
+      const jobs = byTable.get("jobs");
+      const tasks = byTable.get("tasks");
+      // biome-ignore lint/suspicious/noConsole: the kind-2 reading belongs in the CI log
+      console.log(
+        `Kind 2 through the jobs (synthetic): 2 tunes proposed by dba_observe, applied by the verb; jobs dead share ${share(lagging.get("jobs"))} → ${share(tuned.get("jobs"))}; dba_verify kept 1 ${JSON.stringify(jobs)} and reset 1 on the injected read regression ${JSON.stringify(tasks)}`,
+      );
+      expect(jobs).toMatchObject({ verdict: "keep" });
+      expect(tasks).toMatchObject({ verdict: "revert" });
+      const { results: rows } = await d1
+        .prepare(`SELECT table_name AS t, status FROM dba_changes WHERE id IN (${ids.join(",")})`)
+        .all<{ t: string; status: string }>();
+      expect(Object.fromEntries(rows.map((r) => [r.t, r.status]))).toEqual({
+        jobs: "applied",
+        tasks: "reverted",
+      });
+      expect(await reloptions()).toEqual(["{autovacuum_vacuum_scale_factor=0.02}", null]);
+    } finally {
+      await sql.unsafe("ALTER SYSTEM RESET autovacuum_naptime");
+      await sql.unsafe("SELECT pg_reload_conf()");
+      await sql.end();
+      await admin.unsafe("DROP DATABASE IF EXISTS attach_tune WITH (FORCE)");
+      await admin.end();
+    }
+  }, 90_000);
 });
 
 describe("verifyDue on rows it can't reach", () => {

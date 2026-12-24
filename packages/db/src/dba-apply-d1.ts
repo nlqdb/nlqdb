@@ -9,7 +9,8 @@
 // Postgres validator, can't parse SQLite: a `create_index` row runs only when
 // its DDL and inverse are exactly what `createD1IndexProposal` renders, and a
 // `drop_index` only when its inverse is the one `CREATE INDEX` of that index,
-// on a table that is not SQLite's or D1's own.
+// on a table that is not SQLite's or D1's own. A `tune_autovacuum` never
+// passes: SQLite has no vacuum daemon.
 
 import type { D1BatchFn, D1QueryInsight } from "./d1/rest.ts";
 import { type D1Verification, REGRESSION_BOUND } from "./dba-apply-postgres.ts";
@@ -29,7 +30,8 @@ import { quoteIdent } from "./render-byo-postgres.ts";
 // `CREATE INDEX <name> ON <table> (…)` with the name and table as written
 // (no schema, no `IF NOT EXISTS`), so it must be exactly that one statement:
 // the same index, on the same table, nothing past it (`isOneTail`).
-export function isD1ProposalDdl(p: Proposal): boolean {
+export function isD1ProposalDdl(p: Proposal): p is D1Proposal {
+  if (p.kind === "tune_autovacuum") return false;
   if (p.schema !== "main" || p.columns.length === 0) return false;
   if (INTERNAL.test(p.table)) return false;
   if (p.kind === "drop_index") {
@@ -39,6 +41,9 @@ export function isD1ProposalDdl(p: Proposal): boolean {
   const want = createD1IndexProposal(p);
   return p.ddl === want.ddl && p.inverse === want.inverse;
 }
+
+// The kinds a D1 can take.
+export type D1Proposal = CreateIndexProposal | DropIndexProposal;
 
 const INTERNAL = /^(sqlite_|_cf_)/i;
 // One SQLite identifier as written: "x", `x`, [x] or bare.
@@ -82,7 +87,7 @@ function isOneTail(sql: string): boolean {
 }
 
 // A drop needs no `PRAGMA optimize`: no plan gains an index to cost.
-export function applyD1Proposal(batch: D1BatchFn, proposal: Proposal): Promise<void> {
+export function applyD1Proposal(batch: D1BatchFn, proposal: D1Proposal): Promise<void> {
   return withDbaSpan(
     "db.apply",
     `apply_${proposal.kind}`,
@@ -164,7 +169,7 @@ export function judgeD1Dropped(
 // so the planner costs it again.
 export function verifyD1Applied(
   batch: D1BatchFn,
-  proposal: Proposal,
+  proposal: D1Proposal,
   after: D1QueryInsight[],
 ): Promise<D1Verification> {
   return withDbaSpan(

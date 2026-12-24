@@ -39,6 +39,9 @@ describe("describeChange", () => {
     expect(
       describeChange({ kind: "drop_index", table: "posts", origin: "attach", ...applied }),
     ).toBe("Dropped an unused index on posts — from an attach proposal");
+    expect(
+      describeChange({ kind: "tune_autovacuum", table: "jobs", origin: "attach", ...applied }),
+    ).toBe("Tuned autovacuum on jobs — from an attach proposal");
   });
 
   it("never reads an attach proposal as a committed change", () => {

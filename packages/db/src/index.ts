@@ -75,6 +75,7 @@ export {
 } from "./connection-url.ts";
 export type { D1BatchFn, D1QueryInsight, D1Target } from "./d1/rest.ts";
 export { D1RestError, d1RestBatch, readD1QueryInsights } from "./d1/rest.ts";
+export type { D1Proposal } from "./dba-apply-d1.ts";
 export {
   applyD1Proposal,
   isD1ProposalDdl,
@@ -84,7 +85,6 @@ export {
 } from "./dba-apply-d1.ts";
 export type {
   D1Verification,
-  PostgresProposal,
   PostgresVerification,
   Verification,
 } from "./dba-apply-postgres.ts";

@@ -167,7 +167,7 @@ describe("connectByoDb", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(inserted[result.dbId]).toBeDefined();
-    expect(result.proposals.map((p) => [p.id, p.table, p.columns])).toEqual([
+    expect(result.proposals.map((p) => [p.id, p.table, "columns" in p ? p.columns : []])).toEqual([
       [1, "posts", ["author_id"]],
     ]);
     // params: database_id, kind, table, ddl, inverse, proposal JSON
