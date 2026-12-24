@@ -84,10 +84,17 @@ export {
 } from "./dba-apply-d1.ts";
 export type {
   D1Verification,
+  PostgresProposal,
   PostgresVerification,
   Verification,
 } from "./dba-apply-postgres.ts";
-export { applyProposal, judgeApplied, judgeDropped, verifyApplied } from "./dba-apply-postgres.ts";
+export {
+  applyProposal,
+  judgeApplied,
+  judgeDropped,
+  judgeTuned,
+  verifyApplied,
+} from "./dba-apply-postgres.ts";
 export { observeD1Catalog } from "./dba-observe-d1.ts";
 export { observeD1UnusedIndexes } from "./dba-observe-d1-unused.ts";
 export type { D1Tier1Funnel, D1Tier1Stage } from "./dba-observe-d1-workload.ts";
@@ -98,6 +105,7 @@ export {
   observeD1Workload,
 } from "./dba-observe-d1-workload.ts";
 export { observePostgresCatalog } from "./dba-observe-postgres.ts";
+export { observeAutovacuumLag } from "./dba-observe-postgres-autovacuum.ts";
 export type { IndexScanSnapshot } from "./dba-observe-postgres-unused.ts";
 export { observeUnusedIndexes, snapshotIndexScans } from "./dba-observe-postgres-unused.ts";
 export type {
@@ -113,6 +121,7 @@ export {
   statementWindow,
 } from "./dba-observe-postgres-workload.ts";
 export type {
+  AutovacuumProposal,
   CreateIndexProposal,
   D1QueryEvidence,
   DropIndexProposal,
@@ -120,6 +129,7 @@ export type {
   WorkloadEvidence,
 } from "./dba-proposal.ts";
 export {
+  autovacuumProposal,
   createD1IndexProposal,
   createIndexProposal,
   dropD1IndexProposal,
