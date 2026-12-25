@@ -95,6 +95,45 @@ describe("enumSafe", () => {
     expect(safe("INSERT INTO orders (id, status) SELECT id, label FROM staging")).toBe(false);
     expect(safe("INSERT INTO orders SELECT * FROM staging")).toBe(false);
   });
+
+  it("refuses what makes text beside the comparison: a tighter operator, a CASE branch, a set operation, a subquery or row its value flows out of", () => {
+    expect(safe("SELECT 1 FROM orders WHERE status = $1 || $2")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE $1 || $2 = status")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE status = $1 LIKE $2")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE $1 ILIKE status")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE note BETWEEN status AND $1")).toBe(false);
+    expect(safe("SELECT CASE WHEN id > $1 THEN note ELSE status END FROM orders")).toBe(false);
+    expect(safe("SELECT CASE note WHEN status THEN 1 END FROM orders")).toBe(false);
+    expect(safe("SELECT status FROM orders UNION SELECT label FROM labels")).toBe(false);
+    expect(safe("SELECT 1 FROM labels WHERE label IN (SELECT status FROM orders)")).toBe(false);
+    expect(
+      safe("SELECT 1 FROM labels WHERE label = (SELECT status FROM orders WHERE id = $1)"),
+    ).toBe(false);
+    expect(
+      safe(
+        "WITH s AS (SELECT status AS st FROM orders) SELECT 1 FROM s JOIN labels l ON l.label = s.st",
+      ),
+    ).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE (status, id) IN (SELECT label, id FROM l)")).toBe(
+      false,
+    );
+    expect(safe("SELECT 1 FROM orders JOIN history USING (status)")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE note IN (status, $1)")).toBe(false);
+    expect(safe("SELECT 1 FROM orders o, labels l WHERE l.label = o . status")).toBe(false);
+    expect(safe("SELECT strpos(')', status) FROM orders")).toBe(false);
+  });
+
+  it("reads schema-qualified names, comments and a window's partition as what they are", () => {
+    expect(
+      safe(
+        'SELECT "public"."orders"."id", "public"."orders"."status" FROM "public"."orders" WHERE ("public"."orders"."status" = $1) LIMIT $2 OFFSET $3',
+        "SELECT 1 FROM x WHERE id IN (SELECT id FROM orders WHERE $1 = status)",
+        "SELECT status, count(*) OVER (PARTITION BY status) FROM orders",
+        "SELECT 1 FROM orders WHERE status = $1 -- or || note",
+        "SELECT CASE WHEN status = $1 THEN $2 ELSE $3 END FROM orders",
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("observeClosedTextColumns", () => {

@@ -11,8 +11,10 @@
 //   column, statistics object, other CHECK, or expression / partial index
 //   (plain indexes are rebuilt by the retype);
 // - every statement of the window that names it compares it only with a
-//   parameter, a literal or itself, lists it, or counts it (`enumSafe`): an
-//   enum compared with text, or passed to a text function, fails. A PL/pgSQL
+//   parameter, a literal or itself, lists it in its outer select, or counts
+//   it (`enumSafe`): an enum compared with text, matched with it in a CASE,
+//   a set operation or a subquery's caller, or passed to a text function,
+//   fails. A PL/pgSQL
 //   body is neither a statement of the window nor a dependency Postgres
 //   records, so one that treats it as text goes unseen;
 // - its label is at least `MIN_AVG_WIDTH` bytes on average (`pg_stats`), so
@@ -115,7 +117,20 @@ const PARAM = String.raw`\$\d+(?!\d|\s*::)`;
 const LITERAL = String.raw`'(?:[^']|'')*'(?!'|\s*::)`;
 const OP = "(?:=|<>|!=)";
 // pg_stat_statements 18 folds a constant IN list into `$1 /*, ... */`.
-const LIST = `(?:${PARAM}|${LITERAL})(?:\\s*/\\*, \\.\\.\\. \\*/)?`;
+const FOLDED = "/*, ... */";
+const LIST = `(?:${PARAM}|${LITERAL})(?:\\s*${escapeRe(FOLDED)})?`;
+// What may follow a compared value: nothing that binds tighter than `=`
+// (`$1 || $2`, `$1 + 1`, `'a' COLLATE "C"`, `$1 LIKE $2`) — those make text.
+const ENDS = String.raw`(?=\s*(?:$|[,);]|(?:AND|OR|THEN|WHEN|ELSE|END|WHERE|FROM|GROUP|ORDER|HAVING|LIMIT|OFFSET|RETURNING|FOR|ON|DO|WINDOW)\b))`;
+// What may precede a mention that is not the right side of a comparison: the
+// start of a list, a clause or a condition. Not `THEN` / `ELSE` (a CASE result
+// matched with its other branches), nor any operator (`<`, `||`, `LIKE`,
+// `BETWEEN`, `IS DISTINCT FROM`), nor a `.` of a longer or spaced name.
+const LEADS = /(?:^|[(,]|\b(?:SELECT|DISTINCT|WHERE|AND|OR|NOT|ON|BY|SET|WHEN|HAVING|RETURNING))$/i;
+const LISTED =
+  /^(?:,|\)|;|$|(?:FROM|AS|ASC|DESC|NULLS|WHERE|LIMIT|ORDER|GROUP|HAVING|OFFSET|RETURNING|FOR|ON|DO|AND|OR)\b)/i;
+// A set operation matches the column with another select's column, maybe text.
+const SET_OP = /\b(?:UNION|INTERSECT|EXCEPT)\b/i;
 // Words a parenthesis opening a list or subquery follows; any other word
 // before it is a function call (`lower(status)`), except `count`.
 const NOT_A_CALL = new Set(
@@ -123,27 +138,42 @@ const NOT_A_CALL = new Set(
     " ",
   ),
 );
+// The parentheses a listed mention may sit in: an aggregate that only counts
+// it, a window's partition, or the table's own column list. In any other
+// (a subquery, a CTE, a row, `USING`, `IN`) its value flows on to be matched
+// with something the statement doesn't show as its own.
+const LISTS_IN = new Set(["count", "over"]);
 // Words that can follow a table name where an alias would.
 const NOT_AN_ALIAS = new Set(
   "where join inner left right full cross natural on using set group order limit offset for union except intersect returning values default select as window having fetch tablesample only lateral".split(
     " ",
   ),
 );
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 // An identifier as a statement may spell it: quoted, or bare when it is lower case.
 const identRe = (name: string) =>
   `(?:"${escapeRe(name.replaceAll('"', '""'))}"${/^[a-z_][a-z0-9_$]*$/.test(name) ? `|\\b${escapeRe(name)}\\b` : ""})`;
 const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)`;
+// A statement with its literals' contents and its comments blanked, at the
+// same offsets, so neither a word nor a parenthesis inside one is read as SQL;
+// pg_stat_statements' folded-list marker is kept.
+const blank = (sql: string) =>
+  sql.replace(/'(?:[^']|'')*'|\/\*[\s\S]*?\*\/|--[^\n]*/g, (m) =>
+    m === FOLDED ? m : m.startsWith("'") ? `'${" ".repeat(m.length - 2)}'` : " ".repeat(m.length),
+  );
 
 // Whether every statement in `window` naming `table` uses `column` in a way
 // an enum of the same labels serves exactly: compared (`=`, `<>`, `IN`,
 // `ANY`, `IS NULL`) with a parameter, a literal or the column itself — bare,
-// or qualified by its table, an alias of it or `EXCLUDED`; listed in a select,
-// insert, `GROUP BY` or `ORDER BY`; or counted. An `INSERT … SELECT` naming
-// the table is refused, column list or not — its source may be text.
+// or qualified by its table, an alias of it or `EXCLUDED`; listed in the
+// outer select, an insert, `GROUP BY` or `ORDER BY`; or counted. An
+// `INSERT … SELECT` naming the table is refused, column list or not — its
+// source may be text — and so is a set operation.
 export function enumSafe(window: FingerprintWindow[], table: string, column: string): boolean {
   const col = identRe(column);
-  const mention = new RegExp(`(?:${IDENT}\\.)?${col}`, "gi");
+  const mention = new RegExp(`(?:${IDENT}\\.){0,2}${col}`, "gi");
   const tableAt = new RegExp(
     `(?:^|[\\s,(])(?:${IDENT}\\.)?${identRe(table)}\\s+(?:AS\\s+)?(${IDENT})`,
     "gi",
@@ -158,45 +188,55 @@ export function enumSafe(window: FingerprintWindow[], table: string, column: str
       .filter((a) => a.startsWith('"') || !NOT_AN_ALIAS.has(a.toLowerCase()))
       .map((a) => (a.startsWith('"') ? a.slice(1, -1).replaceAll('""', '"') : a.toLowerCase()));
     const own = [table, "excluded", ...aliases].map(identRe).join("|");
-    const value = `(?:${PARAM}|${LITERAL}|(?:(?:${own})\\.)?${col})`;
-    const safeAfter = [
-      new RegExp(`^${OP}\\s*(?:${value}|ANY\\s*\\(\\s*${PARAM}\\s*\\))`, "i"),
+    const value = `(?:${PARAM}|${LITERAL}|(?:(?:${IDENT}\\.)?(?:${own})\\.)?${col})`;
+    const compared = [
+      new RegExp(`^${OP}\\s*(?:${value}|ANY\\s*\\(\\s*${PARAM}\\s*\\))${ENDS}`, "i"),
       new RegExp(`^(?:NOT\\s+)?IN\\s*\\(\\s*${LIST}(?:\\s*,\\s*${LIST})*\\s*\\)`, "i"),
       /^IS\s+(?:NOT\s+)?NULL\b/i,
-      /^(?:,|\)|;|$|(?:FROM|AS|ASC|DESC|NULLS|WHERE|LIMIT|ORDER|GROUP|HAVING|OFFSET|RETURNING|UNION|FOR|ON|DO|AND|OR|THEN|END)\b)/i,
     ];
-    // Not the tail of another qualified name (`h.status =`).
-    const comparedFrom = new RegExp(`(?<![\\w."$])${value}\\s*${OP}\\s*$`, "i");
+    const comparedFrom = new RegExp(
+      `(?:^|[(,]|\\b(?:SELECT|WHERE|AND|OR|NOT|ON|WHEN|HAVING|SET))\\s*${value}\\s*${OP}\\s*$`,
+      "i",
+    );
 
-    const safeAt = (at: number, length: number) => {
-      const before = sql.slice(0, at).trimEnd();
-      const after = sql.slice(at + length).trimStart();
-      if (!safeAfter.some((r) => r.test(after))) return false;
-      // Any operator before it (`<`, `||`, `LIKE`, `IS DISTINCT FROM`) other
-      // than an equality with a value the enum serves.
-      if (/(?:[-+*/<>=!~@#%^&|]|\b(?:LIKE|SIMILAR\s+TO|DISTINCT\s+FROM))$/i.test(before)) {
-        if (!comparedFrom.test(before)) return false;
-      }
-      // The innermost parenthesis still open before the mention.
+    // The innermost parenthesis still open before `at`: its callee word, ""
+    // for none (a bare parenthesis), or null at the top level.
+    const opener = (before: string): string | null => {
       let depth = 0;
       for (let i = before.length - 1; i >= 0; i--) {
         if (before[i] === ")") depth++;
         else if (before[i] === "(" && depth-- === 0) {
           const m = callee.exec(before.slice(0, i));
-          if (!m) return true;
-          const word = m[1] ? m[1].replaceAll('""', '"') : (m[2] ?? "").toLowerCase();
-          return m[1] ? word === table : word === table || NOT_A_CALL.has(word);
+          if (!m) return "";
+          return m[1] ? `"${m[1].replaceAll('""', '"')}"` : (m[2] ?? "").toLowerCase();
         }
       }
-      return true;
+      return null;
     };
-    return [...sql.matchAll(mention)].every((m) => safeAt(m.index ?? 0, m[0].length));
+    const isTable = (word: string) => word === `"${table}"` || word === table;
+
+    const safeAt = (at: number, length: number) => {
+      const before = sql.slice(0, at).trimEnd();
+      const after = sql.slice(at + length).trimStart();
+      const from = comparedFrom.test(before);
+      if (!from && !LEADS.test(before)) return false;
+      const word = opener(before);
+      if (compared.some((r) => r.test(after))) {
+        return word === null || word === "" || isTable(word) || NOT_A_CALL.has(word);
+      }
+      if (!LISTED.test(after)) return false;
+      if (from) return word === null || word === "" || isTable(word) || NOT_A_CALL.has(word);
+      return word === null || isTable(word) || LISTS_IN.has(word);
+    };
+    const mentions = [...sql.matchAll(mention)];
+    if (mentions.length > 0 && SET_OP.test(sql)) return false;
+    return mentions.every((m) => safeAt(m.index ?? 0, m[0].length));
   };
 
   return window.every((w) => {
     if (!namedRelations(w.query).includes(table)) return true;
     if (/^\s*INSERT\b/i.test(w.query) && /\bSELECT\b/i.test(w.query)) return false;
-    return safeIn(w.query);
+    return safeIn(blank(w.query));
   });
 }
 
