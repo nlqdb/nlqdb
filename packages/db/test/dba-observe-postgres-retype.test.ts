@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   checkLabels,
-  enumSafe,
+  ENUM_JUDGE,
   type FingerprintWindow,
+  judgeEnumRetype,
   MAX_TABLE_BYTES,
   MIN_AVG_WIDTH,
   observeClosedTextColumns,
@@ -51,125 +52,62 @@ describe("checkLabels", () => {
   });
 });
 
-describe("enumSafe", () => {
-  const safe = (...sql: string[]) =>
-    enumSafe(
-      sql.map((q, i) => seen(String(i), q)),
-      "orders",
-      "status",
-    );
+describe("judgeEnumRetype", () => {
+  const target = {
+    schema: "app",
+    table: "orders",
+    column: "status",
+    labels: ["a", "b"],
+    default: "a",
+  };
+  // Records the judge's one statement and answers with `error`, as Postgres
+  // raises the verdict that ends the block.
+  const judge = (error: Error) => {
+    const sent: string[] = [];
+    const query: PostgresQueryFn = async (sql) => {
+      sent.push(sql);
+      throw error;
+    };
+    return { sent, query };
+  };
 
-  it("allows comparing with a parameter, a literal or itself (by its table, an alias or EXCLUDED), listing, grouping and counting", () => {
-    expect(
-      safe(
-        "SELECT id, status FROM orders WHERE status = $1 AND amount > $2",
-        "SELECT count(*) FROM orders WHERE status IN ($1, $2, $3)",
-        "SELECT * FROM orders WHERE status <> $1 OR status IS NULL ORDER BY status DESC, id",
-        "SELECT status, count(status) FROM orders GROUP BY status",
-        'INSERT INTO "app"."orders" ("id", "status") VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status',
-        "UPDATE orders SET status = $1 WHERE id = $2 RETURNING status",
-        "SELECT o.id FROM orders o WHERE o.status = ANY ($1)",
-        "SELECT 1 FROM app.orders AS a JOIN orders b ON a.status = b.status WHERE a.status IN ($1 /*, ... */)",
-        "SELECT 1 FROM orders o JOIN shipments s ON s.order_id = o.id WHERE s.status = $1",
-        "SELECT lower(status) FROM users",
-      ),
-    ).toBe(true);
+  it("sends one DO block carrying the statements naming the table as data, maintenance and DDL left out", async () => {
+    const { sent, query } = judge(new Error(`${ENUM_JUDGE} {"safe":true,"judged":2}`));
+    const window = [
+      seen("1", 'SELECT status FROM "app"."orders" WHERE status = $1'),
+      seen("2", "UPDATE orders SET status = $1 WHERE note = 'x$y$z'"),
+      seen("3", "SELECT 1 FROM users"),
+      seen("4", "VACUUM ANALYZE app.orders"),
+      seen("5", "CREATE INDEX ON app.orders (id)"),
+      seen("6", "DO $j$ BEGIN PERFORM 1 FROM orders; END $j$"),
+    ];
+    expect(await judgeEnumRetype(query, target, window)).toEqual({ safe: true, judged: 2 });
+    expect(sent).toHaveLength(1);
+    const block = sent[0] ?? "";
+    expect(block).toMatch(/^DO \$nlqdb_\w+_do\$/);
+    const [, tag] = /:= \$(nlqdb_\w+)\$/.exec(block) ?? [];
+    const payload = JSON.parse(block.split(`$${tag}$`)[1] ?? "");
+    expect(payload).toMatchObject({ ...target });
+    // Qualified spellings reach the temp twin; the rest are left as they are.
+    expect(payload.statements).toEqual([
+      { fingerprint: "1", twin: 'SELECT status FROM pg_temp."orders" WHERE status = $1' },
+      { fingerprint: "2", twin: window[1]?.query },
+    ]);
   });
 
-  it("refuses text the enum can't stand in for: a text cast, a text column (another table's same-named one too), a function, an operator, INSERT … SELECT", () => {
-    expect(safe("SELECT 1 FROM orders WHERE status = $1::text")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE status = ANY ($1::text[])")).toBe(false);
-    expect(safe("SELECT 1 FROM orders o JOIN labels l ON l.name = o.status")).toBe(false);
-    expect(safe("SELECT 1 FROM orders o JOIN labels l ON o.status = l.name")).toBe(false);
-    expect(safe("SELECT lower(status) FROM orders")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE coalesce(status, note) = $1")).toBe(false);
-    expect(safe("SELECT 1 FROM orders o JOIN order_history h ON h.status = o.status")).toBe(false);
-    expect(safe("SELECT 1 FROM orders o JOIN order_history h ON o.status = h.status")).toBe(false);
-    expect(
-      safe("UPDATE orders SET status = h.status FROM order_history h WHERE h.id = orders.id"),
-    ).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE status IN ($1, $2::text)")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE note < status")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE status LIKE $1")).toBe(false);
-    expect(safe("SELECT status || $1 FROM orders")).toBe(false);
-    expect(safe("INSERT INTO orders (id, status) SELECT id, label FROM staging")).toBe(false);
-    expect(safe("INSERT INTO orders SELECT * FROM staging")).toBe(false);
-  });
-
-  it("refuses what makes text beside the comparison: a tighter operator, a CASE branch, a set operation, a subquery or row its value flows out of", () => {
-    expect(safe("SELECT 1 FROM orders WHERE status = $1 || $2")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE $1 || $2 = status")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE status = $1 LIKE $2")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE $1 ILIKE status")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE note BETWEEN status AND $1")).toBe(false);
-    expect(safe("SELECT CASE WHEN id > $1 THEN note ELSE status END FROM orders")).toBe(false);
-    expect(safe("SELECT CASE note WHEN status THEN 1 END FROM orders")).toBe(false);
-    expect(safe("SELECT status FROM orders UNION SELECT label FROM labels")).toBe(false);
-    expect(safe("SELECT 1 FROM labels WHERE label IN (SELECT status FROM orders)")).toBe(false);
-    expect(
-      safe("SELECT 1 FROM labels WHERE label = (SELECT status FROM orders WHERE id = $1)"),
-    ).toBe(false);
-    expect(
-      safe(
-        "WITH s AS (SELECT status AS st FROM orders) SELECT 1 FROM s JOIN labels l ON l.label = s.st",
-      ),
-    ).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE (status, id) IN (SELECT label, id FROM l)")).toBe(
-      false,
-    );
-    expect(safe("SELECT 1 FROM orders JOIN history USING (status)")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE note IN (status, $1)")).toBe(false);
-    expect(safe("SELECT 1 FROM orders o, labels l WHERE l.label = o . status")).toBe(false);
-    expect(safe("SELECT strpos(')', status) FROM orders")).toBe(false);
-  });
-
-  it("refuses what gives the column text without comparing it: an insert's value, a reused parameter, a whole-row match, a subquery's same-named column", () => {
-    expect(safe("INSERT INTO orders (id, status) VALUES ($1, lower($2))")).toBe(false);
-    expect(safe("INSERT INTO orders (id, status) VALUES ($1, $2), ($3, $4::text)")).toBe(false);
-    expect(safe("INSERT INTO orders VALUES ($1, $2::text, $3)")).toBe(false);
-    expect(
-      safe("WITH s AS (SELECT $1::text AS st) INSERT INTO orders (status) SELECT st FROM s"),
-    ).toBe(false);
-    expect(safe("/* app */ INSERT INTO orders (id, status) SELECT $1, $2::text")).toBe(false);
-    expect(safe("INSERT INTO orders TABLE staging")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE ($1::text IS NULL OR status = $1)")).toBe(false);
-    expect(safe("INSERT INTO orders (status, note) VALUES ($1, $1)")).toBe(false);
-    expect(safe("SELECT * FROM orders UNION ALL SELECT * FROM orders_archive")).toBe(false);
-    expect(safe("SELECT * FROM orders NATURAL JOIN orders_archive")).toBe(false);
-    expect(
-      safe("SELECT 1 FROM orders o WHERE EXISTS (SELECT 1 FROM history WHERE status = o.status)"),
-    ).toBe(false);
-    expect(safe("SELECT x.count(status) FROM orders")).toBe(false);
-  });
-
-  it("reads quoted names, nested comments and strings as Postgres does, and refuses what it can't read", () => {
-    expect(safe(`SELECT coalesce("note (old)", status) FROM orders`)).toBe(false);
-    expect(safe(`SELECT "it's", upper(status), "x'y" FROM orders`)).toBe(false);
-    expect(safe(`SELECT "a--b", upper(status) FROM orders`)).toBe(false);
-    expect(safe("SELECT /* /* */ ' */ upper(status) /* /* */ ' */ FROM orders")).toBe(false);
-    expect(safe(`SELECT lower(U&"st!0061tus" UESCAPE '!') FROM orders`)).toBe(false);
-    expect(safe("SELECT $$'$$, upper(status), $$'$$ FROM orders")).toBe(false);
-    expect(safe("SELECT 1 FROM orders WHERE status = E'a\\'b'")).toBe(false);
-    expect(
-      safe(
-        `SELECT "my status" FROM orders WHERE status = $1 /* it's /* nested */ ok */`,
-        "INSERT INTO orders (id, status) VALUES ($1, DEFAULT), ($2, NULL), ($3, 'shipped')",
-        "INSERT INTO orders DEFAULT VALUES",
-        "INSERT INTO orders (id, note) VALUES ($1, lower($2))",
-      ),
-    ).toBe(true);
-  });
-
-  it("reads schema-qualified names, comments and a window's partition as what they are", () => {
-    expect(
-      safe(
-        'SELECT "public"."orders"."id", "public"."orders"."status" FROM "public"."orders" WHERE ("public"."orders"."status" = $1) LIMIT $2 OFFSET $3',
-        "SELECT 1 FROM x WHERE id IN (SELECT id FROM orders WHERE $1 = status)",
-        "SELECT status, count(*) OVER (PARTITION BY status) FROM orders",
-        "SELECT 1 FROM orders WHERE status = $1 -- or || note",
-        "SELECT CASE WHEN status = $1 THEN $2 ELSE $3 END FROM orders",
-      ),
-    ).toBe(true);
+  it("returns Postgres's refusal, and fails closed on any other error", async () => {
+    const refused = `${ENUM_JUDGE} {"safe":false,"fingerprint":"1","error":"42883 operator does not exist"}`;
+    expect(await judgeEnumRetype(judge(new Error(refused)).query, target, [])).toEqual({
+      safe: false,
+      fingerprint: "1",
+      error: "42883 operator does not exist",
+    });
+    const readOnly = new Error("cannot execute CREATE TYPE in a read-only transaction");
+    expect(await judgeEnumRetype(judge(readOnly).query, target, [])).toEqual({
+      safe: false,
+      fingerprint: null,
+      error: readOnly.message,
+    });
   });
 });
 
@@ -189,9 +127,16 @@ describe("observeClosedTextColumns", () => {
   };
   // The catalog read answers these candidates; the collation sort answers the
   // labels sorted (as the database's default collation would).
+  // The judge refuses any window holding a LIKE on the column.
   const db = (...rows: Record<string, unknown>[]) => {
     const params: unknown[][] = [];
     const query: PostgresQueryFn = async (sql, p) => {
+      if (sql.startsWith("DO ")) {
+        const safe = !sql.includes("LIKE");
+        throw new Error(
+          `${ENUM_JUDGE} ${JSON.stringify(safe ? { safe, judged: 1 } : { safe, fingerprint: "l", error: "42883" })}`,
+        );
+      }
       params.push(p);
       if (sql.includes("json_array_elements_text")) {
         const sorted = (JSON.parse(String(p[0])) as string[]).sort().map((l) => ({ l }));

@@ -114,7 +114,9 @@ export {
 } from "./dba-observe-postgres-autovacuum.ts";
 export {
   checkLabels,
-  enumSafe,
+  ENUM_JUDGE,
+  type EnumJudgement,
+  judgeEnumRetype,
   MAX_TABLE_BYTES,
   MIN_AVG_WIDTH,
   observeClosedTextColumns,

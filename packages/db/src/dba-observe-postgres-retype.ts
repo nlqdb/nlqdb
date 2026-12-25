@@ -13,11 +13,11 @@
 //   only by `text_ops` in its collation: another operator class (even
 //   `bpchar_ops`, default for char(n) but taking text), collation or method
 //   has no enum twin, so the retype would fail);
-// - every statement of the window that names it compares it only with a
-//   parameter, a literal or itself, lists it in its outer select, or counts
-//   it (`enumSafe`): an enum compared with text, matched with it in a CASE,
-//   a set operation or a subquery's caller, or passed to a text function,
-//   fails. A PL/pgSQL body is neither a statement of the window nor a
+// - Postgres prepares every statement of the window that names the table
+//   against an enum of the set (`judgeEnumRetype`): an enum compared with
+//   text, matched with it in a CASE, a set operation or a subquery's caller,
+//   passed to a text function, or compared with a literal outside the set
+//   fails there. A PL/pgSQL body is neither a statement of the window nor a
 //   dependency Postgres records, so one that treats it as text goes unseen;
 // - its label is at least `MIN_AVG_WIDTH` bytes on average (`pg_stats`), so
 //   the 4-byte enum saves something; and its table is at most
@@ -26,8 +26,7 @@
 // - the window read its table: verify judges it on those reads.
 //
 // What it does change, and the reason says so for the one who applies it: a
-// value outside the set — written, or compared with as a parameter or a
-// literal — now fails (22P02) where the text matched nothing or broke the
+// value outside the set — written, or compared with as a parameter — now fails (22P02) where the text matched nothing or broke the
 // CHECK (23514); and a client that types its string parameters `varchar`
 // (JDBC's default `stringtype`) fails every comparison on the column (no
 // `enum = varchar` operator). A failed statement leaves no
@@ -123,274 +122,152 @@ export function checkLabels(def: string, ident: string): string[] | null {
   return new Set(labels).size === labels.length ? labels : null;
 }
 
-// Not followed by a cast: `$1::text` compared with an enum fails.
-const PARAM = String.raw`\$\d+(?!\d|\s*::)`;
-const LITERAL = String.raw`'(?:[^']|'')*'(?!'|\s*::)`;
-const OP = "(?:=|<>|!=)";
-// pg_stat_statements 18 folds a constant IN list into `$1 /*, ... */`.
-const FOLDED = "/*, ... */";
-const LIST = `(?:${PARAM}|${LITERAL})(?:\\s*${escapeRe(FOLDED)})?`;
-// What may follow a compared value: nothing that binds tighter than `=`
-// (`$1 || $2`, `$1 + 1`, `'a' COLLATE "C"`, `$1 LIKE $2`) — those make text.
-const ENDS = String.raw`(?=\s*(?:$|[,);]|(?:AND|OR|THEN|WHEN|ELSE|END|WHERE|FROM|GROUP|ORDER|HAVING|LIMIT|OFFSET|RETURNING|FOR|ON|DO|WINDOW)\b))`;
-// What may precede a mention that is not the right side of a comparison: the
-// start of a list, a clause or a condition. Not `THEN` / `ELSE` (a CASE result
-// matched with its other branches), nor any operator (`<`, `||`, `LIKE`,
-// `BETWEEN`, `IS DISTINCT FROM`), nor a `.` of a longer or spaced name.
-const LEADS = /(?:^|[(,]|\b(?:SELECT|DISTINCT|WHERE|AND|OR|NOT|ON|BY|SET|WHEN|HAVING|RETURNING))$/i;
-const LISTED =
-  /^(?:,|\)|;|$|(?:FROM|AS|ASC|DESC|NULLS|WHERE|LIMIT|ORDER|GROUP|HAVING|OFFSET|RETURNING|FOR|ON|DO|AND|OR)\b)/i;
-// What matches the column with another relation's same-named one, maybe text,
-// without naming it: a set operation (`SELECT * … UNION …`), a natural join,
-// a MERGE's source.
-const WHOLE_ROWS = /\b(?:UNION|INTERSECT|EXCEPT|NATURAL|MERGE)\b/i;
-// A parenthesis opening a subquery, which opens a scope of its own.
-const SUBQUERY = /\(\s*(?:SELECT|WITH|VALUES|TABLE|INSERT|UPDATE|DELETE)\b/i;
-// A value an insert's row may give the column as is: a parameter, an uncast
-// literal, NULL or DEFAULT. Anything else (`$2::text`, `lower($2)`) is text,
-// which no assignment turns into an enum.
-const AS_IS = /^(?:\$\d+|'[^']*'|NULL|DEFAULT)$/i;
-// Words a parenthesis opening a list or subquery follows; any other word
-// before it is a function call (`lower(status)`), except `count`.
-const NOT_A_CALL = new Set(
-  "in exists any all from join as on where and or not select values using when then else over filter having lateral returning set count".split(
-    " ",
-  ),
-);
-// The parentheses a listed mention may sit in: an aggregate that only counts
-// it, a window's partition, or the table's own column list. In any other
-// (a subquery, a CTE, a row, `USING`, `IN`) its value flows on to be matched
-// with something the statement doesn't show as its own.
-const LISTS_IN = new Set(["count", "over"]);
-// Words that can follow a table name where an alias would.
-const NOT_AN_ALIAS = new Set(
-  "where join inner left right full cross natural on using set group order limit offset for union except intersect returning values default select as window having fetch tablesample only lateral".split(
-    " ",
-  ),
-);
+// Window statements that can't be prepared and that a retype can't break
+// unseen: maintenance and DDL — one that ties the column to text (a view, an
+// expression index, another CHECK) leaves a dependency the candidate query
+// refuses — and `DO` blocks, this judge's own among them (a PL/pgSQL body is
+// unseen either way). Any other kind is judged, so one Postgres can't prepare
+// (`DECLARE`, `COPY (…)`, `CREATE TABLE … AS`) refuses the column.
+const UNJUDGED =
+  /^\s*(?:DO|VACUUM|ANALY[SZ]E|TRUNCATE|LOCK|REINDEX|CLUSTER|COMMENT|GRANT|REVOKE|EXPLAIN|(?:CREATE|DROP)\s+(?:UNIQUE\s+)?INDEX|ALTER\s+(?:TABLE|INDEX)|COPY\s+(?!\())\b/i;
+
+export const ENUM_JUDGE = "nlqdb-enum-judge";
+
+export type EnumJudgement =
+  { safe: true; judged: number } | { safe: false; fingerprint: string | null; error: string };
+
+// The judge's one statement. Its input is a JSON payload in a dollar quote
+// whose tag the payload can't hold, so nothing in a statement's text is read
+// as anything but data until `PREPARE` reads it.
+function judgeBlock(payload: string): string {
+  let tag = "";
+  do tag = `nlqdb_${Math.random().toString(36).slice(2, 10)}`;
+  while (payload.includes(`$${tag}`));
+  return `DO $${tag}_do$
+DECLARE
+  p json := $${tag}$${payload}$${tag}$::json;
+  sch text := p->>'schema';
+  tbl text := p->>'table';
+  col text := p->>'column';
+  rel oid := pg_catalog.to_regclass(pg_catalog.format('%I.%I', sch, tbl));
+  enum_array oid;
+  cols text;
+  def text;
+  s record;
+  reached boolean;
+  arrays boolean;
+  judged int := 0;
+BEGIN
+  IF rel IS NULL THEN RAISE EXCEPTION 'no table %.%', sch, tbl; END IF;
+  PERFORM pg_catalog.set_config('search_path', pg_catalog.format('%I, public', sch), true);
+  PERFORM pg_catalog.set_config('lock_timeout', '2s', true);
+  EXECUTE (SELECT pg_catalog.format('CREATE TYPE pg_temp.nlqdb_judge_enum AS ENUM (%s)',
+    pg_catalog.string_agg(pg_catalog.quote_literal(e.l), ', ' ORDER BY e.n))
+    FROM pg_catalog.json_array_elements_text(p->'labels') WITH ORDINALITY AS e(l, n));
+  SELECT t.typarray INTO enum_array FROM pg_catalog.pg_type t
+  WHERE t.oid = 'pg_temp.nlqdb_judge_enum'::pg_catalog.regtype;
+  -- The twin, from the catalog: reading it takes no lock on the table.
+  SELECT pg_catalog.string_agg(pg_catalog.format('%I %s', a.attname,
+    CASE WHEN a.attname = col
+      THEN 'pg_temp.nlqdb_judge_enum' || COALESCE(' DEFAULT ' || pg_catalog.quote_literal(p->>'default'), '')
+      ELSE pg_catalog.format_type(a.atttypid, a.atttypmod)
+        || CASE WHEN a.attcollation <> t.typcollation
+             THEN ' COLLATE ' || pg_catalog.quote_ident(cn.nspname) || '.' || pg_catalog.quote_ident(co.collname)
+             ELSE '' END
+    END), ', ' ORDER BY a.attnum)
+  INTO cols
+  FROM pg_catalog.pg_attribute a
+  JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+  LEFT JOIN pg_catalog.pg_collation co ON co.oid = a.attcollation
+  LEFT JOIN pg_catalog.pg_namespace cn ON cn.oid = co.collnamespace
+  WHERE a.attrelid = rel AND a.attnum > 0 AND NOT a.attisdropped;
+  EXECUTE pg_catalog.format('CREATE TEMP TABLE %I (%s)', tbl, cols);
+  -- Its unique keys, so ON CONFLICT infers on the twin what it does on the table.
+  FOR s IN SELECT k.conname, pg_catalog.pg_get_constraintdef(k.oid) AS def
+    FROM pg_catalog.pg_constraint k WHERE k.conrelid = rel AND k.contype IN ('p', 'u', 'x')
+  LOOP
+    EXECUTE pg_catalog.format('ALTER TABLE pg_temp.%I ADD CONSTRAINT %I %s', tbl, s.conname, s.def);
+  END LOOP;
+  def := ' ON ' || pg_catalog.quote_ident(sch) || '.' || pg_catalog.quote_ident(tbl) || ' USING ';
+  FOR s IN SELECT pg_catalog.pg_get_indexdef(i.indexrelid) AS def
+    FROM pg_catalog.pg_index i
+    WHERE i.indrelid = rel AND i.indisunique
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = i.indexrelid)
+  LOOP
+    IF pg_catalog.strpos(s.def, def) = 0 THEN RAISE EXCEPTION 'unread index: %', s.def; END IF;
+    EXECUTE pg_catalog.replace(s.def, def, ' ON pg_temp.' || pg_catalog.quote_ident(tbl) || ' USING ');
+  END LOOP;
+  FOR s IN SELECT * FROM pg_catalog.json_to_recordset(p->'statements') AS x(fingerprint text, twin text)
+  LOOP
+    BEGIN
+      EXECUTE 'PREPARE nlqdb_enum_judge AS ' || s.twin;
+      arrays := false;
+      IF pg_catalog.current_setting('server_version_num')::int >= 160000 THEN
+        EXECUTE 'SELECT $1 = ANY (result_types::oid[]) FROM pg_catalog.pg_prepared_statements WHERE name = ''nlqdb_enum_judge'''
+          INTO arrays USING enum_array;
+      END IF;
+      -- A prepared statement outlives a rollback: freed before any verdict.
+      DEALLOCATE nlqdb_enum_judge;
+      SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks l
+        WHERE l.pid = pg_catalog.pg_backend_pid() AND l.locktype = 'relation' AND l.relation = rel)
+      INTO reached;
+      IF reached THEN RAISE EXCEPTION 'it reads the table by a name the twin does not shadow'; END IF;
+      IF arrays THEN RAISE EXCEPTION 'it returns an array of the enum'; END IF;
+      judged := judged + 1;
+    EXCEPTION WHEN OTHERS THEN
+      RAISE EXCEPTION USING MESSAGE = '${ENUM_JUDGE} ' || pg_catalog.json_build_object(
+        'safe', false, 'fingerprint', s.fingerprint, 'error', SQLSTATE || ' ' || SQLERRM)::text;
+    END;
+  END LOOP;
+  RAISE EXCEPTION USING MESSAGE = '${ENUM_JUDGE} ' || pg_catalog.json_build_object('safe', true, 'judged', judged)::text;
+END $${tag}_do$`;
+}
+
+// A statement as the twin reads it: the table's schema-qualified spellings
+// made `pg_temp`'s, so an ORM's `"public"."orders"` reaches the twin. A
+// spelling this misses still reaches the real table, which refuses.
+function twinOf(sql: string, schema: string, table: string): string {
+  const spell = (name: string) =>
+    /^[a-z_][a-z0-9_$]*$/.test(name)
+      ? `(?:"${escapeRe(name)}"|\\b${escapeRe(name)}\\b)`
+      : `"${escapeRe(name.replaceAll('"', '""'))}"`;
+  return sql.replace(new RegExp(`${spell(schema)}\\s*\\.\\s*(${spell(table)})`, "g"), "pg_temp.$1");
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-// A quoted name as `blank` leaves it: its punctuation made `_`.
-const quotedName = (name: string) => name.replace(/[^\w$]/g, "_");
-// An identifier as a statement may spell it: quoted, or bare when it is lower case.
-const identRe = (name: string) =>
-  `(?:"${escapeRe(quotedName(name))}"${/^[a-z_][a-z0-9_$]*$/.test(name) ? `|\\b${escapeRe(name)}\\b` : ""})`;
-const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)`;
-// A statement with its literals' contents and its comments blanked, and the
-// punctuation inside its quoted names made `_`, at the same offsets, so no
-// word, quote or parenthesis inside one is read as SQL; pg_stat_statements'
-// folded-list marker is kept. Comments nest, as Postgres reads them. Null for
-// what this scanner doesn't read the way Postgres may: a dollar-quoted
-// string, a `U&` escape (its `UESCAPE` can be any character), a backslash
-// (an `E''` string, or any string without `standard_conforming_strings`) or
-// anything unterminated.
-function blank(sql: string): string | null {
-  if (sql.includes("\\") || /U&["']/i.test(sql)) return null;
-  let out = "";
-  let i = 0;
-  while (i < sql.length) {
-    const c = sql[i] ?? "";
-    const next = sql[i + 1] ?? "";
-    if (c === "'" || c === '"') {
-      let j = i + 1;
-      for (;;) {
-        const k = sql.indexOf(c, j);
-        if (k < 0) return null;
-        if (sql[k + 1] === c) j = k + 2;
-        else {
-          j = k + 1;
-          break;
-        }
-      }
-      const inner = sql.slice(i + 1, j - 1);
-      out += c + (c === "'" ? " ".repeat(inner.length) : quotedName(inner)) + c;
-      i = j;
-    } else if (c === "/" && next === "*") {
-      let depth = 0;
-      let j = i;
-      do {
-        if (j >= sql.length) return null;
-        if (sql.startsWith("/*", j)) {
-          depth++;
-          j += 2;
-        } else if (sql.startsWith("*/", j)) {
-          depth--;
-          j += 2;
-        } else j++;
-      } while (depth > 0);
-      const m = sql.slice(i, j);
-      out += m === FOLDED ? m : " ".repeat(m.length);
-      i = j;
-    } else if (c === "-" && next === "-") {
-      const k = sql.indexOf("\n", i);
-      const j = k < 0 ? sql.length : k;
-      out += " ".repeat(j - i);
-      i = j;
-    } else if (
-      c === "$" &&
-      !/[\w$]/.test(sql[i - 1] ?? "") &&
-      /^\$(?:[A-Za-z_\x80-\uffff][\w\x80-\uffff]*)?\$/.test(sql.slice(i))
-    ) {
-      return null;
-    } else {
-      out += c;
-      i++;
+
+// Postgres's verdict on retyping `table.column` to an enum of `labels` for
+// every window statement naming the table. Fails closed: a judge that can't
+// run (a read-only connection, no TEMP privilege) refuses.
+export async function judgeEnumRetype(
+  query: PostgresQueryFn,
+  target: {
+    schema: string;
+    table: string;
+    column: string;
+    labels: string[];
+    default: string | null;
+  },
+  window: FingerprintWindow[],
+): Promise<EnumJudgement> {
+  const statements = window
+    .filter((w) => namedRelations(w.query).includes(target.table) && !UNJUDGED.test(w.query))
+    .map((w) => ({
+      fingerprint: w.fingerprint,
+      twin: twinOf(w.query, target.schema, target.table),
+    }));
+  try {
+    await query(judgeBlock(JSON.stringify({ ...target, statements })), []);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith(`${ENUM_JUDGE} `)) {
+      return JSON.parse(message.slice(ENUM_JUDGE.length + 1)) as EnumJudgement;
     }
+    return { safe: false, fingerprint: null, error: message };
   }
-  return out;
-}
-
-// Each row of the VALUES list starting at `at`, split into its items; null if
-// it isn't one.
-function valuesRows(sql: string, at: number): string[][] | null {
-  const rows: string[][] = [];
-  let i = at;
-  for (;;) {
-    while (/\s/.test(sql[i] ?? "")) i++;
-    if (sql[i] !== "(") return rows.length > 0 ? rows : null;
-    const row: string[] = [];
-    let depth = 0;
-    let start = i + 1;
-    for (i++; ; i++) {
-      const c = sql[i];
-      if (c === undefined) return null;
-      if (c === "(") depth++;
-      else if (c === ")" && depth-- === 0) break;
-      else if (c === "," && depth === 0) {
-        row.push(sql.slice(start, i).trim());
-        start = i + 1;
-      }
-    }
-    row.push(sql.slice(start, i).trim());
-    rows.push(row);
-    i++;
-    while (/\s/.test(sql[i] ?? "")) i++;
-    if (sql[i] !== ",") return rows;
-    i++;
-  }
-}
-
-// Whether a (blanked) statement's inserts give the column only values it
-// takes as is: an insert into the table from a query (`SELECT`, `TABLE`) is
-// refused, and one from VALUES must give the column — every column, with no
-// column list — a parameter, a literal, NULL or DEFAULT.
-function insertSafe(sql: string, table: string, column: string): boolean {
-  if (!/\bINSERT\b/i.test(sql)) return true;
-  if (/\b(?:SELECT|TABLE)\b/i.test(sql)) return false;
-  const target = new RegExp(
-    `\\bINSERT\\s+INTO\\s+(?:${IDENT}\\.)?(${IDENT})(?:\\s+AS\\s+${IDENT})?\\s*(?:\\(([^()]*)\\))?`,
-    "gi",
-  );
-  const own = new RegExp(`^${identRe(table)}$`, "i");
-  const named = new RegExp(`^${identRe(column)}$`, "i");
-  for (const m of sql.matchAll(target)) {
-    if (!own.test(m[1] ?? "")) continue;
-    const columns = m[2] === undefined ? null : m[2].split(",").map((c) => c.trim());
-    const slot = columns === null ? -1 : columns.findIndex((c) => named.test(c));
-    if (columns !== null && slot < 0) continue;
-    const rest = sql.slice((m.index ?? 0) + m[0].length);
-    const values = /^\s*(?:OVERRIDING\s+(?:SYSTEM|USER)\s+VALUE\s+)?VALUES\b/i.exec(rest);
-    if (!values) {
-      if (/^\s*DEFAULT\s+VALUES\b/i.test(rest)) continue;
-      return false;
-    }
-    const rows = valuesRows(rest, values[0].length);
-    if (!rows) return false;
-    const asIs = (v: string | undefined) => v !== undefined && AS_IS.test(v);
-    if (!rows.every((r) => (slot < 0 ? r.every(asIs) : asIs(r[slot])))) return false;
-  }
-  return true;
-}
-
-// Whether every statement in `window` naming `table` uses `column` in a way
-// an enum of the same labels serves exactly: compared (`=`, `<>`, `IN`,
-// `ANY`, `IS NULL`) with a parameter, a literal or the column itself — bare,
-// or qualified by its table, an alias of it or `EXCLUDED`, in a statement
-// without a subquery; listed in the outer select, an insert, `GROUP BY` or
-// `ORDER BY`; or counted. An insert into the table gives the column only a
-// parameter, a literal, NULL or DEFAULT; one from a query is refused, and so
-// is a set operation, a natural join, a MERGE, and a statement `blank` can't
-// read.
-export function enumSafe(window: FingerprintWindow[], table: string, column: string): boolean {
-  const col = identRe(column);
-  const mention = new RegExp(`(?:${IDENT}\\.){0,2}${col}`, "gi");
-  const tableAt = new RegExp(
-    `(?:^|[\\s,(])(?:${IDENT}\\.)?${identRe(table)}\\s+(?:AS\\s+)?(${IDENT})`,
-    "gi",
-  );
-  const callee = /(?:"((?:[^"]|"")+)"|([A-Za-z_][\w$]*))\s*$/;
-
-  const safeIn = (sql: string) => {
-    // A same-named column of another table is text: comparing it with the
-    // enum fails, so only the table's own spellings stand in for "itself".
-    const aliases = [...sql.matchAll(tableAt)]
-      .map(([, a]) => a ?? "")
-      .filter((a) => a.startsWith('"') || !NOT_AN_ALIAS.has(a.toLowerCase()))
-      .map((a) => (a.startsWith('"') ? a.slice(1, -1).replaceAll('""', '"') : a.toLowerCase()));
-    const own = [table, "excluded", ...aliases].map(identRe).join("|");
-    // The column itself, as the other side of a comparison — only in a
-    // statement of one scope: in a subquery, a bare or aliased name may be
-    // another table's same-named text column (`EXISTS (SELECT 1 FROM h
-    // WHERE status = o.status)`).
-    const itself = SUBQUERY.test(sql) ? "(?!)" : `(?:(?:${IDENT}\\.)?(?:${own})\\.)?${col}`;
-    const value = `(?:${PARAM}|${LITERAL}|${itself})`;
-    const compared = [
-      new RegExp(`^${OP}\\s*(?:${value}|ANY\\s*\\(\\s*${PARAM}\\s*\\))${ENDS}`, "i"),
-      new RegExp(`^(?:NOT\\s+)?IN\\s*\\(\\s*${LIST}(?:\\s*,\\s*${LIST})*\\s*\\)`, "i"),
-      /^IS\s+(?:NOT\s+)?NULL\b/i,
-    ];
-    const comparedFrom = new RegExp(
-      `(?:^|[(,]|\\b(?:SELECT|WHERE|AND|OR|NOT|ON|WHEN|HAVING|SET))\\s*${value}\\s*${OP}\\s*$`,
-      "i",
-    );
-
-    const isTable = (word: string) => word === `"${quotedName(table)}"` || word === table;
-    // The innermost parenthesis still open before `at`: its callee word, ""
-    // for none (a bare parenthesis), or null at the top level.
-    const opener = (before: string): string | null => {
-      let depth = 0;
-      for (let i = before.length - 1; i >= 0; i--) {
-        if (before[i] === ")") depth++;
-        else if (before[i] === "(" && depth-- === 0) {
-          const head = before.slice(0, i);
-          const m = callee.exec(head);
-          if (!m) return "";
-          const word = m[1] ? `"${m[1]}"` : (m[2] ?? "").toLowerCase();
-          // A qualified name is a function (`x.count(…)`) unless it is the table's.
-          const qualified = head.slice(0, m.index).trimEnd().endsWith(".");
-          return qualified && !isTable(word) ? `.${word}` : word;
-        }
-      }
-      return null;
-    };
-
-    const safeAt = (at: number, length: number) => {
-      const before = sql.slice(0, at).trimEnd();
-      const after = sql.slice(at + length).trimStart();
-      const from = comparedFrom.test(before);
-      if (!from && !LEADS.test(before)) return false;
-      const word = opener(before);
-      // Compared: anywhere but inside a function call's arguments.
-      const notInCall = word === null || word === "" || isTable(word) || NOT_A_CALL.has(word);
-      if (compared.some((r) => r.test(after))) return notInCall;
-      if (!LISTED.test(after)) return false;
-      if (from) return notInCall;
-      return word === null || isTable(word) || LISTS_IN.has(word);
-    };
-    if (WHOLE_ROWS.test(sql) || !insertSafe(sql, table, column)) return false;
-    // A parameter given twice takes one type: the enum, compared with the
-    // column, fails its other use (`$1::text IS NULL OR status = $1`).
-    const params = [...sql.matchAll(/\$(\d+)/g)].map(([, n]) => n);
-    if (new Set(params).size !== params.length) return false;
-    return [...sql.matchAll(mention)].every((m) => safeAt(m.index ?? 0, m[0].length));
-  };
-
-  return window.every((w) => {
-    if (!namedRelations(w.query).includes(table)) return true;
-    const sql = blank(w.query);
-    return sql !== null && safeIn(sql);
-  });
+  return { safe: false, fingerprint: null, error: "the judge ended without a verdict" };
 }
 
 const kB = (bytes: number) => Math.round(bytes / 1024);
@@ -420,11 +297,13 @@ export function observeClosedTextColumns(
       const label = expr === null ? null : (DEFAULT.exec(expr)?.[1] ?? "").replaceAll("''", "'");
       if (expr !== null && !parsed.includes(label ?? "")) continue;
       const fingerprints = tableFingerprints(window, table);
-      if (fingerprints.reads.length === 0 || !enumSafe(window, table, column)) continue;
-      const reads = fingerprints.reads.map(texted);
-      const writes = fingerprints.writes.map(texted);
+      if (fingerprints.reads.length === 0) continue;
       const sorted = await query(COLLATED_SQL, [JSON.stringify(parsed)]);
       const labels = sorted.rows.map((l) => String(l["l"]));
+      const target = { schema, table, column, labels, default: label };
+      if (!(await judgeEnumRetype(query, target, window)).safe) continue;
+      const reads = fingerprints.reads.map(texted);
+      const writes = fingerprints.writes.map(texted);
       const avgWidth = Number(r["avg_width"]);
       const rowEstimate = Number(r["row_estimate"]);
       const tableBytes = Number(r["table_bytes"]);

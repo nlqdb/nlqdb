@@ -1,0 +1,166 @@
+// Live check of the enum-retype judge (`judgeEnumRetype`, playbook kind 3)
+// against a real Postgres. Runs only when `PG_TEST_URL` is set — CI's
+// `test-dba-postgres` job. Every corpus statement's verdict must be
+// Postgres's own on the column really retyped, and the judge must leave
+// nothing behind.
+
+import postgres from "postgres";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type FingerprintWindow, judgeEnumRetype } from "../src/index.ts";
+import { type ByoPostgresConnection, openByoPostgres } from "../src/postgres-byo.ts";
+import { CORPUS, LABELS, SCHEMA_SQL } from "./fixtures/enum-retype-corpus.ts";
+
+const url = process.env["PG_TEST_URL"];
+const target = {
+  schema: "app",
+  table: "tickets",
+  column: "status",
+  labels: LABELS,
+  default: "pending",
+};
+const seen = (fingerprint: string, query: string): FingerprintWindow => ({
+  fingerprint,
+  query,
+  calls: 1,
+  totalMs: 1,
+  meanMs: 1,
+  p95EstimateMs: 1,
+  rows: 1,
+});
+
+describe.skipIf(!url)("the enum-retype judge on a real Postgres", () => {
+  let sql: postgres.Sql;
+  let conn: ByoPostgresConnection;
+
+  beforeAll(async () => {
+    sql = postgres(url as string, { max: 1, onnotice: () => {} });
+    await sql.unsafe(SCHEMA_SQL);
+    conn = openByoPostgres(url as string, {
+      driver: (u) => postgres(u, { max: 1, prepare: false, fetch_types: false }) as never,
+    });
+  });
+
+  afterAll(async () => {
+    await sql?.unsafe("DROP SCHEMA IF EXISTS app CASCADE");
+    await sql?.end();
+    await conn?.close();
+  });
+
+  // Postgres's answer with the column really an enum, in a rolled-back
+  // transaction: the statement prepares and returns no array of the enum.
+  const truth = async (query: string): Promise<boolean> => {
+    let arrays: unknown = true;
+    await sql
+      .begin(async (tx) => {
+        await tx.unsafe("SET LOCAL search_path = app, public");
+        await tx.unsafe(
+          `CREATE TYPE app.ticket_status AS ENUM (${LABELS.map((l) => `'${l}'`).join(", ")})`,
+        );
+        await tx.unsafe(
+          "ALTER TABLE app.tickets DROP CONSTRAINT tickets_status_check, ALTER status DROP DEFAULT, ALTER status TYPE app.ticket_status USING status::app.ticket_status, ALTER status SET DEFAULT 'pending'",
+        );
+        await tx.unsafe(`PREPARE truth AS ${query}`);
+        const [r] = await tx.unsafe(
+          "SELECT coalesce('app.ticket_status[]'::regtype = ANY (result_types), false) AS arrays FROM pg_prepared_statements WHERE name = 'truth'",
+        );
+        arrays = r?.["arrays"];
+        await tx.unsafe("DEALLOCATE truth");
+        throw new Error("rolled back");
+      })
+      .catch(() => {});
+    return arrays === false;
+  };
+
+  it("agrees with Postgres on every corpus statement, one window at a time", async () => {
+    const wrong: string[] = [];
+    let safe = 0;
+    for (const [i, q] of CORPUS.entries()) {
+      const verdict = await judgeEnumRetype(conn.query, target, [seen(String(i), q)]);
+      if (verdict.safe) safe++;
+      if (verdict.safe !== (await truth(q)))
+        wrong.push(`${verdict.safe ? "passed" : "refused"}: ${q}`);
+    }
+    // biome-ignore lint/suspicious/noConsole: the judge's corpus reading belongs in the CI log
+    console.log(
+      `enum judge corpus: ${CORPUS.length} statements, ${safe} safe, ${wrong.length} wrong`,
+    );
+    expect(wrong).toEqual([]);
+  }, 60_000);
+
+  it("refuses a window for its one unsafe statement, naming it", async () => {
+    const window = [
+      seen("a", "SELECT status, count(*) FROM tickets GROUP BY status"),
+      seen("b", "SELECT 1 FROM tickets WHERE status = $1::text"),
+    ];
+    expect(await judgeEnumRetype(conn.query, target, window)).toMatchObject({
+      safe: false,
+      fingerprint: "b",
+      error: expect.stringMatching(/^42883 operator does not exist/),
+    });
+    expect(await judgeEnumRetype(conn.query, target, window.slice(0, 1))).toEqual({
+      safe: true,
+      judged: 1,
+    });
+  });
+
+  it("judges past its own earlier block, which pg_stat_statements keeps as a statement of the next window", async () => {
+    const sent: string[] = [];
+    await judgeEnumRetype(
+      async (text, params) => {
+        sent.push(text);
+        return conn.query(text, params);
+      },
+      target,
+      [seen("a", "SELECT status FROM tickets")],
+    );
+    const next = [seen("a", "SELECT status FROM tickets"), seen("do", sent[0] ?? "")];
+    expect(await judgeEnumRetype(conn.query, target, next)).toEqual({ safe: true, judged: 1 });
+  });
+
+  it("refuses a statement that reaches the table where the twin can't shadow it, through a view", async () => {
+    await sql.unsafe("CREATE VIEW app.recent AS SELECT id FROM app.tickets");
+    try {
+      const window = [seen("v", "SELECT o.status FROM tickets o JOIN recent r ON r.id = o.id")];
+      expect(await judgeEnumRetype(conn.query, target, window)).toMatchObject({
+        safe: false,
+        fingerprint: "v",
+        error: expect.stringContaining("does not shadow"),
+      });
+    } finally {
+      await sql.unsafe("DROP VIEW app.recent");
+    }
+  });
+
+  it("fails closed on a read-only connection", async () => {
+    const ro = openByoPostgres(url as string, {
+      readOnly: true,
+      driver: (u) => postgres(u, { max: 1, prepare: false, fetch_types: false }) as never,
+    });
+    try {
+      const verdict = await judgeEnumRetype(ro.query, target, [
+        seen("a", "SELECT status FROM tickets"),
+      ]);
+      expect(verdict).toMatchObject({ safe: false, fingerprint: null });
+    } finally {
+      await ro.close();
+    }
+  });
+
+  it("leaves nothing behind: no prepared statement, temp object or lock, on the same session", async () => {
+    await judgeEnumRetype(
+      conn.query,
+      target,
+      CORPUS.map((q, i) => seen(String(i), q)),
+    );
+    const [left] = (
+      await conn.query(
+        `SELECT (SELECT count(*) FROM pg_prepared_statements)::int AS prepared,
+                (SELECT count(*) FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema())::int AS temp_relations,
+                (SELECT count(*) FROM pg_type t WHERE t.typnamespace = pg_my_temp_schema())::int AS temp_types,
+                (SELECT count(*) FROM pg_locks l WHERE l.relation = 'app.tickets'::regclass)::int AS locks`,
+        [],
+      )
+    ).rows;
+    expect(left).toEqual({ prepared: 0, temp_relations: 0, temp_types: 0, locks: 0 });
+  });
+});
