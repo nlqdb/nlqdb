@@ -5,7 +5,8 @@
 // It also prints KPI A on the synthetic DB (attach → first proposal, in ms),
 // the Tier 1 hot fingerprints' p95 estimate before / after their index (KPI B)
 // and the injected regression's auto-revert (KPI C); then the same for playbook
-// kind 1, unused-index drops, and kind 2, autovacuum tunes.
+// kind 1, unused-index drops, kind 2, autovacuum tunes, and kind 3, enum
+// retypes.
 
 import { readFileSync } from "node:fs";
 import postgres from "postgres";
@@ -15,6 +16,7 @@ import {
   type FingerprintWindow,
   newTier1Funnel,
   observeAutovacuumLag,
+  observeClosedTextColumns,
   observePostgresCatalog,
   observePostgresWorkload,
   observeUnusedIndexes,
@@ -418,6 +420,156 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
       await conn.query("ALTER SYSTEM RESET autovacuum_naptime", []);
       await conn.query("SELECT pg_reload_conf()", []);
       await conn.query(`DROP TABLE IF EXISTS ${JOBS}`, []);
+    }
+  }, 90_000);
+
+  // Playbook kind 3 (`GLOBAL-043` item 8). An orders table stores one of four
+  // ~28-byte status labels its CHECK allows on each of 200,000 rows, unindexed;
+  // its dashboard reads scan the whole table by status. As an enum the column
+  // is 4 bytes, so those scans read a smaller table.
+  it("proposes an enum for a text column its CHECK closes; retyped, its whole-table read speeds up and verify keeps it; a regression restores the text column", async () => {
+    const ORDERS = "dba_synth.orders";
+    // Closed the same way, but each column's index has an operator class the
+    // enum can't take (text_pattern_ops; bpchar_ops, default only for
+    // char(n)): the retype would fail rebuilding it, so neither is proposed.
+    const PARCELS = "dba_synth.parcels";
+    const LABELS = [
+      "shipped_to_customer_address",
+      "awaiting_payment_confirmation",
+      "payment_confirmed_and_queued",
+      "cancelled_by_customer_request",
+    ];
+    const GROUPED = `SELECT status, count(*) FROM ${ORDERS} GROUP BY status`;
+    const ONE = `SELECT count(*) FROM ${ORDERS} WHERE status = $1`;
+    const UPDATE = `UPDATE ${ORDERS} SET status = $1 WHERE id = $2`;
+    const runWindow = async (grouped: number, one: number, updates: number) => {
+      for (let i = 0; i < grouped; i++) await conn.query(GROUPED, []);
+      for (let i = 0; i < grouped; i++) await conn.query(`SELECT count(*) FROM ${PARCELS}`, []);
+      for (let i = 0; i < one; i++) await conn.query(ONE, [LABELS[i % 4]]);
+      for (let i = 0; i < updates; i++) await conn.query(UPDATE, [LABELS[i % 4], i * 7 + 1]);
+    };
+    const window = async (run: () => Promise<void>) => {
+      const start = await snapshotPostgresStatements(conn.query, SCHEMA);
+      await run();
+      return statementWindow(start, await snapshotPostgresStatements(conn.query, SCHEMA));
+    };
+    const column = async () =>
+      (
+        await conn.query(
+          `SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) AS type,
+                  pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS def,
+                  (SELECT count(*) FROM pg_catalog.pg_constraint k WHERE k.conrelid = a.attrelid AND k.contype = 'c')::int AS checks,
+                  (SELECT count(*) FROM pg_catalog.pg_index i WHERE i.indrelid = a.attrelid)::int AS indexes,
+                  pg_catalog.pg_total_relation_size(a.attrelid)::float8 AS bytes
+           FROM pg_catalog.pg_attribute a
+           LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+           WHERE a.attrelid = '${ORDERS}'::regclass AND a.attname = 'status'`,
+          [],
+        )
+      ).rows[0] ?? {};
+    const mb = (bytes: unknown) => `${(Number(bytes) / 1024 / 1024).toFixed(1)} MB`;
+
+    await conn.query(
+      `CREATE TABLE ${ORDERS} (
+         id bigint PRIMARY KEY,
+         status text NOT NULL DEFAULT 'awaiting_payment_confirmation'
+           CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})),
+         amount int NOT NULL DEFAULT 0
+       )`,
+      [],
+    );
+    await conn.query(
+      `INSERT INTO ${ORDERS} (id, status, amount)
+       SELECT g, (ARRAY[${LABELS.map((l) => `'${l}'`).join(", ")}])[1 + g % 4], g % 100
+       FROM generate_series(1, 200000) g`,
+      [],
+    );
+    await conn.query(`VACUUM ANALYZE ${ORDERS}`, []);
+    await conn.query(
+      `CREATE TABLE ${PARCELS} (status text CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})), bin text CHECK (bin IN (${LABELS.map((l) => `'${l}'`).join(", ")})))`,
+      [],
+    );
+    await conn.query(`CREATE INDEX ON ${PARCELS} (status text_pattern_ops)`, []);
+    await conn.query(`CREATE INDEX ON ${PARCELS} USING hash (bin bpchar_ops)`, []);
+    await conn.query(
+      `INSERT INTO ${PARCELS} SELECT l, l FROM (SELECT (ARRAY[${LABELS.map((l) => `'${l}'`).join(", ")}])[1 + g % 4] AS l FROM generate_series(1, 1000) g) s`,
+      [],
+    );
+    await conn.query(`ANALYZE ${PARCELS}`, []);
+    let enumType: string | null = null;
+    // Serial scans in both windows: a parallel worker's start-up jitter on a
+    // 2-core runner is the size of the gain, and its p95 would revert on it.
+    await conn.query("SET max_parallel_workers_per_gather = 0", []);
+    try {
+      await conn.query("SELECT pg_stat_statements_reset()", []);
+      const before = await window(() => runWindow(40, 20, 20));
+      const proposals = await observeClosedTextColumns(conn.query, SCHEMA, before);
+      expect(proposals.map((p) => `${p.table}.${p.column}`)).toEqual(["orders.status"]);
+      const [retype] = proposals;
+      if (!retype) throw new Error("no proposal to apply");
+      // In collation order, so ORDER BY status returns what it did as text.
+      expect(retype.labels).toEqual([...LABELS].sort());
+      expect(retype.evidence.reads.map((r) => r.calls)).toEqual([40, 20]);
+      expect(retype.evidence.writes.map((w) => w.calls)).toEqual([20]);
+      const text = await column();
+
+      // Kept: retyped, the same reads rerun.
+      await applyProposal(conn.query, retype);
+      const enumed = await column();
+      enumType = `${SCHEMA}.${retype.to}`;
+      expect(enumed["type"]).toBe(enumType);
+      expect(enumed["def"]).toBe(`'awaiting_payment_confirmation'::${enumType}`);
+      expect(enumed["checks"]).toBe(0);
+      expect(enumed["indexes"]).toBe(1);
+      // The writes it accepts are the CHECK's: the default lands, a stray value fails.
+      await conn.query(`INSERT INTO ${ORDERS} (id) VALUES (900001)`, []);
+      await expect(
+        conn.query(`INSERT INTO ${ORDERS} (id, status) VALUES (900002, 'lost')`, []),
+      ).rejects.toThrow(/invalid input value for enum/);
+      await conn.query(`DELETE FROM ${ORDERS} WHERE id = 900001`, []);
+      // biome-ignore lint/suspicious/noConsole: the kind-3 reading belongs in the CI log
+      console.log(
+        `KPI B (synthetic, retype_column) orders: ${mb(text["bytes"])} → ${mb(enumed["bytes"])}`,
+      );
+      const v = await verifyApplied(conn.query, retype, await window(() => runWindow(40, 20, 0)));
+      // biome-ignore lint/suspicious/noConsole: the KPI B reading belongs in the CI log
+      console.log(`KPI B (synthetic, retype_column) orders.status: ${JSON.stringify(v)}`);
+      expect(v).toMatchObject({ verdict: "keep", fingerprint: before[0]?.fingerprint });
+      if (v.verdict !== "keep" || !("afterP95Ms" in v)) throw new Error("not measured");
+      expect(v.afterP95Ms).toBeLessThan(v.beforeP95Ms);
+      expect((await column())["type"]).toBe(enumType);
+
+      // Reverted: a read of its table regressed — injected, JIT forced on its
+      // runs, as in the cases above. The stored inverse restores the column.
+      for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
+        await conn.query(`SET ${knob} = 0`, []);
+      }
+      const regressed = await window(() => runWindow(0, 20, 0));
+      await conn.query("RESET ALL", []);
+      await conn.query("SET max_parallel_workers_per_gather = 0", []);
+      const r = await verifyApplied(conn.query, retype, regressed);
+      // biome-ignore lint/suspicious/noConsole: the KPI C reading belongs in the CI log
+      console.log(`KPI C (synthetic, retype_column, injected regression): ${JSON.stringify(r)}`);
+      expect(r.verdict).toBe("revert");
+      const restored = await column();
+      expect({ ...restored, bytes: 0 }).toEqual({ ...text, bytes: 0 });
+      const { rows } = await conn.query(
+        "SELECT 1 FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = $1 AND t.typname = $2",
+        [SCHEMA, retype.to],
+      );
+      expect(rows).toEqual([]);
+
+      // Not restored: the owner grew the enum since the apply — with the
+      // CHECK gone, a new status lands that way — and the CHECK the inverse
+      // restores would reject it.
+      await applyProposal(conn.query, retype);
+      await conn.query(`ALTER TYPE ${enumType} ADD VALUE 'returned_to_warehouse'`, []);
+      expect((await verifyApplied(conn.query, retype, regressed)).verdict).toBe("unmeasured");
+      expect((await column())["type"]).toBe(enumType);
+    } finally {
+      await conn.query("RESET ALL", []);
+      await conn.query(`DROP TABLE IF EXISTS ${ORDERS}, ${PARCELS}`, []);
+      if (enumType) await conn.query(`DROP TYPE IF EXISTS ${enumType}`, []);
     }
   }, 90_000);
 });
