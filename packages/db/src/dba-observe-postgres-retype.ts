@@ -2,7 +2,7 @@
 // retyped to an enum. A `status text CHECK (status IN (…))` stores its label
 // on every row; an enum of exactly that set stores 4 bytes and accepts and
 // rejects the same writes. Proposed only where the swap changes nothing an
-// app can see but its speed:
+// app sees on its own values but its speed:
 //
 // - the column is `text` or `varchar` at its type's own collation, closed by
 //   one validated single-column CHECK of the form `IN ('a', 'b', …)`, and its
@@ -20,6 +20,14 @@
 //   `MAX_TABLE_BYTES`, since the retype rewrites it under an ACCESS EXCLUSIVE
 //   lock — at ~100 MB/s, under 3 s;
 // - the window read its table: verify judges it on those reads.
+//
+// What it does change, and the reason says so for the one who applies it: a
+// value outside the set — written, or compared with as a parameter or a
+// literal — now fails (22P02) where the text matched nothing or broke the
+// CHECK (23514); and a client that types its string parameters `varchar`
+// (JDBC's default `stringtype`) fails every comparison on the column (no
+// `enum = varchar` operator). A failed statement leaves no
+// `pg_stat_statements` row, so verify, judging p95s, sees neither.
 
 import { tableFingerprints } from "./dba-observe-postgres-unused.ts";
 import { type FingerprintWindow, namedRelations } from "./dba-observe-postgres-workload.ts";
@@ -95,7 +103,10 @@ export function checkLabels(def: string, ident: string): string[] | null {
     (l ?? "").replaceAll("''", "'"),
   );
   const bytes = (l: string) => new TextEncoder().encode(l).length;
-  if (labels.some((l) => bytes(l) === 0 || bytes(l) > MAX_LABEL_BYTES)) return null;
+  // A backslash reads one way under `standard_conforming_strings` and another
+  // without it — in this def and in the DDL rendered from it — so refused.
+  const odd = (l: string) => bytes(l) === 0 || bytes(l) > MAX_LABEL_BYTES || l.includes("\\");
+  if (labels.some(odd)) return null;
   return new Set(labels).size === labels.length ? labels : null;
 }
 
@@ -203,7 +214,7 @@ export function observeClosedTextColumns(
           labels,
           check: { name: String(r["check_name"]), def: String(r["check_def"]) },
           columnDefault: expr === null ? null : { expr, label: label ?? "" },
-          reason: `${table}.${column} holds one of the ${labels.length} values its CHECK allows, ${avgWidth} bytes a row as text; an enum of the same values stores 4, so ${table} (${kB(tableBytes)} kB) sheds about ${kB(Math.max(0, avgWidth - 4) * rowEstimate)} kB and its reads scan less. The retype rewrites ${table} under a lock that holds its other queries for its duration.`,
+          reason: `${table}.${column} holds one of the ${labels.length} values its CHECK allows, ${avgWidth} bytes a row as text; an enum of the same values stores 4, so ${table} (${kB(tableBytes)} kB) sheds about ${kB(Math.max(0, avgWidth - 4) * rowEstimate)} kB and its reads scan less. The retype rewrites ${table} under a lock that holds its other queries for its duration. After it, a value outside the set fails instead of matching nothing, and so does every comparison from a client that sends its strings typed as varchar (JDBC's default); verify can't see a failed query.`,
           evidence: { rowEstimate, tableBytes, avgWidth, reads, writes },
         }),
       );

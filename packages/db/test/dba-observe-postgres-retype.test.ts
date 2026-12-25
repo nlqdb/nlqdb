@@ -33,7 +33,7 @@ describe("checkLabels", () => {
     expect(checkLabels(`CHECK (("Kind" = ANY (ARRAY['a'::text])))`, `"Kind"`)).toEqual(["a"]);
   });
 
-  it("refuses any other check: another column, a range, a call, an empty or too-long label", () => {
+  it("refuses any other check: another column, a range, a call, an empty, too-long or backslashed label", () => {
     const def = "CHECK ((status = ANY (ARRAY['open'::text])))";
     expect(checkLabels(def, "state")).toBeNull();
     expect(checkLabels("CHECK ((length(status) < 10))", "status")).toBeNull();
@@ -42,6 +42,9 @@ describe("checkLabels", () => {
       checkLabels("CHECK ((status = ANY (ARRAY['a'::text, upper('b'::text)])))", "status"),
     ).toBeNull();
     expect(checkLabels("CHECK ((status = ANY (ARRAY[''::text])))", "status")).toBeNull();
+    expect(
+      checkLabels(String.raw`CHECK ((status = ANY (ARRAY['a\b'::text])))`, "status"),
+    ).toBeNull();
     expect(
       checkLabels(`CHECK ((status = ANY (ARRAY['${"x".repeat(64)}'::text])))`, "status"),
     ).toBeNull();
