@@ -15,24 +15,24 @@
     "deploy": "astro build && wrangler deploy"
   },
   "dependencies": {
-    "@astrojs/react": "^7.1.10",
+    "@astrojs/react": "^7.1.11",
     "@nlqdb/elements": "workspace:*",
     "@nlqdb/events": "workspace:*",
     "@nlqdb/sdk": "workspace:*",
-    "astro": "^7.5.2",
-    "posthog-js": "^1.462.0",
+    "astro": "^7.5.3",
+    "posthog-js": "^1.467.6",
     "react": "^19",
     "react-dom": "^19",
-    "three": "^0.187.0"
+    "three": "^0.188.0"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
     "@nlqdb/errors": "workspace:*",
     "@resvg/resvg-js": "^2.6.2",
     "@types/react": "^19",
-    "@types/three": "^0.187.0",
+    "@types/three": "^0.188.0",
     "@types/react-dom": "^19",
     "typescript": "^6.0.3",
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.177.0"
   }
 }
