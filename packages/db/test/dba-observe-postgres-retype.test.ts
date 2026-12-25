@@ -59,7 +59,7 @@ describe("enumSafe", () => {
       "status",
     );
 
-  it("allows comparing with a parameter, a literal or itself, listing, grouping and counting", () => {
+  it("allows comparing with a parameter, a literal or itself (by its table, an alias or EXCLUDED), listing, grouping and counting", () => {
     expect(
       safe(
         "SELECT id, status FROM orders WHERE status = $1 AND amount > $2",
@@ -69,18 +69,27 @@ describe("enumSafe", () => {
         'INSERT INTO "app"."orders" ("id", "status") VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status',
         "UPDATE orders SET status = $1 WHERE id = $2 RETURNING status",
         "SELECT o.id FROM orders o WHERE o.status = ANY ($1)",
+        "SELECT 1 FROM app.orders AS a JOIN orders b ON a.status = b.status WHERE a.status IN ($1 /*, ... */)",
+        "SELECT 1 FROM orders o JOIN shipments s ON s.order_id = o.id WHERE s.status = $1",
         "SELECT lower(status) FROM users",
       ),
     ).toBe(true);
   });
 
-  it("refuses text the enum can't stand in for: a text cast, a text column, a function, LIKE, INSERT … SELECT", () => {
+  it("refuses text the enum can't stand in for: a text cast, a text column (another table's same-named one too), a function, an operator, INSERT … SELECT", () => {
     expect(safe("SELECT 1 FROM orders WHERE status = $1::text")).toBe(false);
     expect(safe("SELECT 1 FROM orders WHERE status = ANY ($1::text[])")).toBe(false);
     expect(safe("SELECT 1 FROM orders o JOIN labels l ON l.name = o.status")).toBe(false);
     expect(safe("SELECT 1 FROM orders o JOIN labels l ON o.status = l.name")).toBe(false);
     expect(safe("SELECT lower(status) FROM orders")).toBe(false);
     expect(safe("SELECT 1 FROM orders WHERE coalesce(status, note) = $1")).toBe(false);
+    expect(safe("SELECT 1 FROM orders o JOIN order_history h ON h.status = o.status")).toBe(false);
+    expect(safe("SELECT 1 FROM orders o JOIN order_history h ON o.status = h.status")).toBe(false);
+    expect(
+      safe("UPDATE orders SET status = h.status FROM order_history h WHERE h.id = orders.id"),
+    ).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE status IN ($1, $2::text)")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE note < status")).toBe(false);
     expect(safe("SELECT 1 FROM orders WHERE status LIKE $1")).toBe(false);
     expect(safe("SELECT status || $1 FROM orders")).toBe(false);
     expect(safe("INSERT INTO orders (id, status) SELECT id, label FROM staging")).toBe(false);
