@@ -87,21 +87,25 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   building kinds now; (b) gate § 3 on the pass (one-line revert). Reply in
   chat.
 
-## Allow one unused-index drop on the spike Postgres
+## Allow one unused-index drop and one autovacuum tune on the spike Postgres
 
 - **Type:** decision · ⏱ ~1 min · since 2026-12-23
-- **Done so far:** run 360 runs playbook kind 1 read-only on the spike
-  (CI's `spike-attach` job): **1 drop proposed** — a 1-column, 32 kB index
-  on a ≈ 170-row table, 0 scans in the 119 d since the stats reset (or
-  since its build, if later), while 8 write fingerprints (8,394 calls in
-  `pg_stat_statements`' 110 d) kept it up. `GLOBAL-043` item 10 allows
-  ONE applied index on the spike, so a drop needs your yes. The loop drops it
-  `CONCURRENTLY`, judges its writes and rebuilds it from its stored
-  definition on a read regression (proven on a synthetic Postgres, runs 355–356).
-- **Ask:** recommended (a) — kind 1, real-DB proof · KPI B on a real DB ·
-  tiny gain; replica scans unseen · stay read-only. The revert covers a
-  missed read. Options: (a) allow this one drop, CI applies and judges it;
-  (b) keep the spike read-only. Reply in chat.
+- **Done so far:** CI's `spike-attach` job runs the playbook read-only on
+  the spike. Kind 1 (run 360): **1 drop proposed** — a 1-column, 32 kB index
+  on a ≈ 170-row table, 0 scans in the 121 d since the stats reset (or since
+  its build, if later), while 8 write fingerprints (8,394 calls in
+  `pg_stat_statements`' 111 d) kept it up. Kind 2 (run 363): **1 tune
+  proposed** — a ≈ 19,900-row, 7 MB table 13.5 % dead under the server's
+  default 0.2 trigger, read by 3 fingerprints and written by 3; the tune sets
+  its `autovacuum_vacuum_scale_factor` to 0.02. `GLOBAL-043` item 10 allows
+  ONE applied index on the spike, so each needs your yes. The loop judges
+  each on its table's fingerprints and reverts on a read regression (drop:
+  rebuilt from its stored definition; tune: `RESET`) — proven on synthetic
+  Postgres, runs 355–356 and 361–362.
+- **Ask:** recommended (a) — two kinds, real-DB proof · KPI B on a real DB ·
+  small gains; replica scans unseen · stay read-only. The revert covers a
+  missed read. Options: (a) allow both, CI applies and judges them; (b) the
+  tune only (no index removed); (c) keep the spike read-only. Reply in chat.
 
 ## Attach the shared account's other D1 apps as dogfood workloads
 

@@ -21,8 +21,8 @@ import type { PostgresQueryFn } from "./postgres.ts";
 const TUNED_SCALE_FACTOR = 0.02;
 // Half the default trigger: dead rows this common are past what a 0.02 table
 // would ever hold, and a small table's few dead rows cost no read anything.
-const MIN_DEAD_SHARE = 0.1;
-const MIN_DEAD_ROWS = 1000;
+export const MIN_DEAD_SHARE = 0.1;
+export const MIN_DEAD_ROWS = 1000;
 
 const percent = (fraction: number) => Math.round(fraction * 1000) / 10;
 
