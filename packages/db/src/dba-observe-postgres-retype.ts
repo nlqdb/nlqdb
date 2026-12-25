@@ -9,14 +9,15 @@
 //   default, if any, is one of those labels;
 // - nothing else depends on it — no view, FK, trigger, policy, generated
 //   column, statistics object, other CHECK, or expression / partial index
-//   (plain indexes are rebuilt by the retype);
+//   (a plain btree or hash index the retype rebuilds — not one with its own
+//   operator class or collation on the column, or of another method: the
+//   enum has none of those, so the retype would fail);
 // - every statement of the window that names it compares it only with a
 //   parameter, a literal or itself, lists it in its outer select, or counts
 //   it (`enumSafe`): an enum compared with text, matched with it in a CASE,
 //   a set operation or a subquery's caller, or passed to a text function,
-//   fails. A PL/pgSQL
-//   body is neither a statement of the window nor a dependency Postgres
-//   records, so one that treats it as text goes unseen;
+//   fails. A PL/pgSQL body is neither a statement of the window nor a
+//   dependency Postgres records, so one that treats it as text goes unseen;
 // - its label is at least `MIN_AVG_WIDTH` bytes on average (`pg_stats`), so
 //   the 4-byte enum saves something; and its table is at most
 //   `MAX_TABLE_BYTES`, since the retype rewrites it under an ACCESS EXCLUSIVE
@@ -79,7 +80,15 @@ WHERE n.nspname = $1 AND k.contype = 'c' AND k.convalidated AND cardinality(k.co
       AND NOT (dep.classid = 'pg_catalog.pg_attrdef'::regclass AND dep.objid IS NOT DISTINCT FROM d.oid)
       AND NOT (dep.classid = 'pg_catalog.pg_class'::regclass AND EXISTS (
         SELECT 1 FROM pg_catalog.pg_index i
-        WHERE i.indexrelid = dep.objid AND i.indexprs IS NULL AND i.indpred IS NULL))
+        JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_catalog.pg_am am ON am.oid = ic.relam
+        WHERE i.indexrelid = dep.objid AND i.indexprs IS NULL AND i.indpred IS NULL
+          AND am.amname IN ('btree', 'hash')
+          AND NOT EXISTS (
+            SELECT 1 FROM generate_series(0, i.indnkeyatts - 1) key
+            JOIN pg_catalog.pg_opclass o ON o.oid = i.indclass[key]
+            WHERE i.indkey[key] = a.attnum
+              AND (NOT o.opcdefault OR i.indcollation[key] <> a.attcollation))))
   )
 ORDER BY c.relname, a.attname`;
 
@@ -360,11 +369,11 @@ export function enumSafe(window: FingerprintWindow[], table: string, column: str
       const from = comparedFrom.test(before);
       if (!from && !LEADS.test(before)) return false;
       const word = opener(before);
-      if (compared.some((r) => r.test(after))) {
-        return word === null || word === "" || isTable(word) || NOT_A_CALL.has(word);
-      }
+      // Compared: anywhere but inside a function call's arguments.
+      const notInCall = word === null || word === "" || isTable(word) || NOT_A_CALL.has(word);
+      if (compared.some((r) => r.test(after))) return notInCall;
       if (!LISTED.test(after)) return false;
-      if (from) return word === null || word === "" || isTable(word) || NOT_A_CALL.has(word);
+      if (from) return notInCall;
       return word === null || isTable(word) || LISTS_IN.has(word);
     };
     if (WHOLE_ROWS.test(sql) || !insertSafe(sql, table, column)) return false;

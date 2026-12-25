@@ -434,7 +434,7 @@ describe("verifyApplied on a retype", () => {
     const { ran, query } = db(false);
     expect(await verifyApplied(query, p, regressed)).toMatchObject({
       verdict: "unmeasured",
-      reason: expect.stringMatching(/retyped since the apply/),
+      reason: expect.stringMatching(/retyped, or its enum.s values changed, since the apply/),
     });
     expect(ran).toEqual(["retyped?"]);
   });

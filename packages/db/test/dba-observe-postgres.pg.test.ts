@@ -429,6 +429,9 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
   // is 4 bytes, so those scans read a smaller table.
   it("proposes an enum for a text column its CHECK closes; retyped, its whole-table read speeds up and verify keeps it; a regression restores the text column", async () => {
     const ORDERS = "dba_synth.orders";
+    // Closed the same way, but its index's operator class has no enum twin:
+    // the retype would fail rebuilding it, so it is never proposed.
+    const PARCELS = "dba_synth.parcels";
     const LABELS = [
       "shipped_to_customer_address",
       "awaiting_payment_confirmation",
@@ -440,6 +443,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     const UPDATE = `UPDATE ${ORDERS} SET status = $1 WHERE id = $2`;
     const runWindow = async (grouped: number, one: number, updates: number) => {
       for (let i = 0; i < grouped; i++) await conn.query(GROUPED, []);
+      for (let i = 0; i < grouped; i++) await conn.query(`SELECT count(*) FROM ${PARCELS}`, []);
       for (let i = 0; i < one; i++) await conn.query(ONE, [LABELS[i % 4]]);
       for (let i = 0; i < updates; i++) await conn.query(UPDATE, [LABELS[i % 4], i * 7 + 1]);
     };
@@ -480,6 +484,17 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
       [],
     );
     await conn.query(`VACUUM ANALYZE ${ORDERS}`, []);
+    await conn.query(
+      `CREATE TABLE ${PARCELS} (status text CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})))`,
+      [],
+    );
+    await conn.query(`CREATE INDEX ON ${PARCELS} (status text_pattern_ops)`, []);
+    await conn.query(
+      `INSERT INTO ${PARCELS} SELECT (ARRAY[${LABELS.map((l) => `'${l}'`).join(", ")}])[1 + g % 4] FROM generate_series(1, 1000) g`,
+      [],
+    );
+    await conn.query(`ANALYZE ${PARCELS}`, []);
+    let enumType: string | null = null;
     // Serial scans in both windows: a parallel worker's start-up jitter on a
     // 2-core runner is the size of the gain, and its p95 would revert on it.
     await conn.query("SET max_parallel_workers_per_gather = 0", []);
@@ -499,7 +514,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
       // Kept: retyped, the same reads rerun.
       await applyProposal(conn.query, retype);
       const enumed = await column();
-      const enumType = `${SCHEMA}.${retype.to}`;
+      enumType = `${SCHEMA}.${retype.to}`;
       expect(enumed["type"]).toBe(enumType);
       expect(enumed["def"]).toBe(`'awaiting_payment_confirmation'::${enumType}`);
       expect(enumed["checks"]).toBe(0);
@@ -541,9 +556,18 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
         [SCHEMA, retype.to],
       );
       expect(rows).toEqual([]);
+
+      // Not restored: the owner grew the enum since the apply — with the
+      // CHECK gone, a new status lands that way — and the CHECK the inverse
+      // restores would reject it.
+      await applyProposal(conn.query, retype);
+      await conn.query(`ALTER TYPE ${enumType} ADD VALUE 'returned_to_warehouse'`, []);
+      expect((await verifyApplied(conn.query, retype, regressed)).verdict).toBe("unmeasured");
+      expect((await column())["type"]).toBe(enumType);
     } finally {
       await conn.query("RESET ALL", []);
-      await conn.query(`DROP TABLE IF EXISTS ${ORDERS}`, []);
+      await conn.query(`DROP TABLE IF EXISTS ${ORDERS}, ${PARCELS}`, []);
+      if (enumType) await conn.query(`DROP TYPE IF EXISTS ${enumType}`, []);
     }
   }, 90_000);
 });

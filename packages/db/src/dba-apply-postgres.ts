@@ -202,19 +202,26 @@ async function isStillTuned(query: PostgresQueryFn, proposal: AutovacuumProposal
   return rows.length > 0;
 }
 
-// After the apply the owner may have retyped the column again; the inverse
-// would then cast their type, not nlqdb's enum.
+// After the apply the owner may have retyped the column again, or grown or
+// renamed nlqdb's enum's values (with the CHECK gone, `ALTER TYPE … ADD VALUE`
+// is how a new status lands). The inverse would then cast their type, or
+// restore a CHECK that rejects their new value.
 const STILL_RETYPED_SQL = `
 SELECT 1 FROM pg_catalog.pg_attribute a
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
 WHERE n.nspname = $1 AND c.relname = $2 AND a.attname = $3
-  AND t.typname = $4 AND t.typnamespace = n.oid AND NOT a.attisdropped`;
+  AND t.typname = $4 AND t.typnamespace = n.oid AND NOT a.attisdropped
+  AND ARRAY(SELECT e.enumlabel::text FROM pg_catalog.pg_enum e
+            WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder)
+    = ARRAY(SELECT l FROM pg_catalog.json_array_elements_text($5::text::json)
+            WITH ORDINALITY AS j(l, i) ORDER BY i)`;
 
 async function isStillRetyped(query: PostgresQueryFn, proposal: RetypeColumnProposal) {
-  const { schema, table, column, to } = proposal;
-  const { rows } = await query(STILL_RETYPED_SQL, [schema, table, column, to]);
+  const { schema, table, column, to, labels } = proposal;
+  const params = [schema, table, column, to, JSON.stringify(labels)];
+  const { rows } = await query(STILL_RETYPED_SQL, params);
   return rows.length > 0;
 }
 
@@ -233,7 +240,7 @@ async function stillOurs(
   if (proposal.kind === "retype_column" && !(await isStillRetyped(query, proposal))) {
     return {
       verdict: "unmeasured",
-      reason: `its table ran slower, but ${proposal.table}.${proposal.column} was retyped since the apply; not restored, so the owner's type stands`,
+      reason: `its table ran slower, but ${proposal.table}.${proposal.column} was retyped, or its enum's values changed, since the apply; not restored, so the owner's type stands`,
     };
   }
   return null;
