@@ -123,6 +123,43 @@ describe("enumSafe", () => {
     expect(safe("SELECT strpos(')', status) FROM orders")).toBe(false);
   });
 
+  it("refuses what gives the column text without comparing it: an insert's value, a reused parameter, a whole-row match, a subquery's same-named column", () => {
+    expect(safe("INSERT INTO orders (id, status) VALUES ($1, lower($2))")).toBe(false);
+    expect(safe("INSERT INTO orders (id, status) VALUES ($1, $2), ($3, $4::text)")).toBe(false);
+    expect(safe("INSERT INTO orders VALUES ($1, $2::text, $3)")).toBe(false);
+    expect(
+      safe("WITH s AS (SELECT $1::text AS st) INSERT INTO orders (status) SELECT st FROM s"),
+    ).toBe(false);
+    expect(safe("/* app */ INSERT INTO orders (id, status) SELECT $1, $2::text")).toBe(false);
+    expect(safe("INSERT INTO orders TABLE staging")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE ($1::text IS NULL OR status = $1)")).toBe(false);
+    expect(safe("INSERT INTO orders (status, note) VALUES ($1, $1)")).toBe(false);
+    expect(safe("SELECT * FROM orders UNION ALL SELECT * FROM orders_archive")).toBe(false);
+    expect(safe("SELECT * FROM orders NATURAL JOIN orders_archive")).toBe(false);
+    expect(
+      safe("SELECT 1 FROM orders o WHERE EXISTS (SELECT 1 FROM history WHERE status = o.status)"),
+    ).toBe(false);
+    expect(safe("SELECT x.count(status) FROM orders")).toBe(false);
+  });
+
+  it("reads quoted names, nested comments and strings as Postgres does, and refuses what it can't read", () => {
+    expect(safe(`SELECT coalesce("note (old)", status) FROM orders`)).toBe(false);
+    expect(safe(`SELECT "it's", upper(status), "x'y" FROM orders`)).toBe(false);
+    expect(safe(`SELECT "a--b", upper(status) FROM orders`)).toBe(false);
+    expect(safe("SELECT /* /* */ ' */ upper(status) /* /* */ ' */ FROM orders")).toBe(false);
+    expect(safe(`SELECT lower(U&"st!0061tus" UESCAPE '!') FROM orders`)).toBe(false);
+    expect(safe("SELECT $$'$$, upper(status), $$'$$ FROM orders")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE status = E'a\\'b'")).toBe(false);
+    expect(
+      safe(
+        `SELECT "my status" FROM orders WHERE status = $1 /* it's /* nested */ ok */`,
+        "INSERT INTO orders (id, status) VALUES ($1, DEFAULT), ($2, NULL), ($3, 'shipped')",
+        "INSERT INTO orders DEFAULT VALUES",
+        "INSERT INTO orders (id, note) VALUES ($1, lower($2))",
+      ),
+    ).toBe(true);
+  });
+
   it("reads schema-qualified names, comments and a window's partition as what they are", () => {
     expect(
       safe(

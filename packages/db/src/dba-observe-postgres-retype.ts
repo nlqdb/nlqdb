@@ -129,8 +129,16 @@ const ENDS = String.raw`(?=\s*(?:$|[,);]|(?:AND|OR|THEN|WHEN|ELSE|END|WHERE|FROM
 const LEADS = /(?:^|[(,]|\b(?:SELECT|DISTINCT|WHERE|AND|OR|NOT|ON|BY|SET|WHEN|HAVING|RETURNING))$/i;
 const LISTED =
   /^(?:,|\)|;|$|(?:FROM|AS|ASC|DESC|NULLS|WHERE|LIMIT|ORDER|GROUP|HAVING|OFFSET|RETURNING|FOR|ON|DO|AND|OR)\b)/i;
-// A set operation matches the column with another select's column, maybe text.
-const SET_OP = /\b(?:UNION|INTERSECT|EXCEPT)\b/i;
+// What matches the column with another relation's same-named one, maybe text,
+// without naming it: a set operation (`SELECT * … UNION …`), a natural join,
+// a MERGE's source.
+const WHOLE_ROWS = /\b(?:UNION|INTERSECT|EXCEPT|NATURAL|MERGE)\b/i;
+// A parenthesis opening a subquery, which opens a scope of its own.
+const SUBQUERY = /\(\s*(?:SELECT|WITH|VALUES|TABLE|INSERT|UPDATE|DELETE)\b/i;
+// A value an insert's row may give the column as is: a parameter, an uncast
+// literal, NULL or DEFAULT. Anything else (`$2::text`, `lower($2)`) is text,
+// which no assignment turns into an enum.
+const AS_IS = /^(?:\$\d+|'[^']*'|NULL|DEFAULT)$/i;
 // Words a parenthesis opening a list or subquery follows; any other word
 // before it is a function call (`lower(status)`), except `count`.
 const NOT_A_CALL = new Set(
@@ -152,25 +160,147 @@ const NOT_AN_ALIAS = new Set(
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+// A quoted name as `blank` leaves it: its punctuation made `_`.
+const quotedName = (name: string) => name.replace(/[^\w$]/g, "_");
 // An identifier as a statement may spell it: quoted, or bare when it is lower case.
 const identRe = (name: string) =>
-  `(?:"${escapeRe(name.replaceAll('"', '""'))}"${/^[a-z_][a-z0-9_$]*$/.test(name) ? `|\\b${escapeRe(name)}\\b` : ""})`;
+  `(?:"${escapeRe(quotedName(name))}"${/^[a-z_][a-z0-9_$]*$/.test(name) ? `|\\b${escapeRe(name)}\\b` : ""})`;
 const IDENT = String.raw`(?:"(?:[^"]|"")+"|[A-Za-z_][\w$]*)`;
-// A statement with its literals' contents and its comments blanked, at the
-// same offsets, so neither a word nor a parenthesis inside one is read as SQL;
-// pg_stat_statements' folded-list marker is kept.
-const blank = (sql: string) =>
-  sql.replace(/'(?:[^']|'')*'|\/\*[\s\S]*?\*\/|--[^\n]*/g, (m) =>
-    m === FOLDED ? m : m.startsWith("'") ? `'${" ".repeat(m.length - 2)}'` : " ".repeat(m.length),
+// A statement with its literals' contents and its comments blanked, and the
+// punctuation inside its quoted names made `_`, at the same offsets, so no
+// word, quote or parenthesis inside one is read as SQL; pg_stat_statements'
+// folded-list marker is kept. Comments nest, as Postgres reads them. Null for
+// what this scanner doesn't read the way Postgres may: a dollar-quoted
+// string, a `U&` escape (its `UESCAPE` can be any character), a backslash
+// (an `E''` string, or any string without `standard_conforming_strings`) or
+// anything unterminated.
+function blank(sql: string): string | null {
+  if (sql.includes("\\") || /U&["']/i.test(sql)) return null;
+  let out = "";
+  let i = 0;
+  while (i < sql.length) {
+    const c = sql[i] ?? "";
+    const next = sql[i + 1] ?? "";
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      for (;;) {
+        const k = sql.indexOf(c, j);
+        if (k < 0) return null;
+        if (sql[k + 1] === c) j = k + 2;
+        else {
+          j = k + 1;
+          break;
+        }
+      }
+      const inner = sql.slice(i + 1, j - 1);
+      out += c + (c === "'" ? " ".repeat(inner.length) : quotedName(inner)) + c;
+      i = j;
+    } else if (c === "/" && next === "*") {
+      let depth = 0;
+      let j = i;
+      do {
+        if (j >= sql.length) return null;
+        if (sql.startsWith("/*", j)) {
+          depth++;
+          j += 2;
+        } else if (sql.startsWith("*/", j)) {
+          depth--;
+          j += 2;
+        } else j++;
+      } while (depth > 0);
+      const m = sql.slice(i, j);
+      out += m === FOLDED ? m : " ".repeat(m.length);
+      i = j;
+    } else if (c === "-" && next === "-") {
+      const k = sql.indexOf("\n", i);
+      const j = k < 0 ? sql.length : k;
+      out += " ".repeat(j - i);
+      i = j;
+    } else if (
+      c === "$" &&
+      !/[\w$]/.test(sql[i - 1] ?? "") &&
+      /^\$(?:[A-Za-z_\x80-\uffff][\w\x80-\uffff]*)?\$/.test(sql.slice(i))
+    ) {
+      return null;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
+
+// Each row of the VALUES list starting at `at`, split into its items; null if
+// it isn't one.
+function valuesRows(sql: string, at: number): string[][] | null {
+  const rows: string[][] = [];
+  let i = at;
+  for (;;) {
+    while (/\s/.test(sql[i] ?? "")) i++;
+    if (sql[i] !== "(") return rows.length > 0 ? rows : null;
+    const row: string[] = [];
+    let depth = 0;
+    let start = i + 1;
+    for (i++; ; i++) {
+      const c = sql[i];
+      if (c === undefined) return null;
+      if (c === "(") depth++;
+      else if (c === ")" && depth-- === 0) break;
+      else if (c === "," && depth === 0) {
+        row.push(sql.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    row.push(sql.slice(start, i).trim());
+    rows.push(row);
+    i++;
+    while (/\s/.test(sql[i] ?? "")) i++;
+    if (sql[i] !== ",") return rows;
+    i++;
+  }
+}
+
+// Whether a (blanked) statement's inserts give the column only values it
+// takes as is: an insert into the table from a query (`SELECT`, `TABLE`) is
+// refused, and one from VALUES must give the column — every column, with no
+// column list — a parameter, a literal, NULL or DEFAULT.
+function insertSafe(sql: string, table: string, column: string): boolean {
+  if (!/\bINSERT\b/i.test(sql)) return true;
+  if (/\b(?:SELECT|TABLE)\b/i.test(sql)) return false;
+  const target = new RegExp(
+    `\\bINSERT\\s+INTO\\s+(?:${IDENT}\\.)?(${IDENT})(?:\\s+AS\\s+${IDENT})?\\s*(?:\\(([^()]*)\\))?`,
+    "gi",
   );
+  const own = new RegExp(`^${identRe(table)}$`, "i");
+  const named = new RegExp(`^${identRe(column)}$`, "i");
+  for (const m of sql.matchAll(target)) {
+    if (!own.test(m[1] ?? "")) continue;
+    const columns = m[2] === undefined ? null : m[2].split(",").map((c) => c.trim());
+    const slot = columns === null ? -1 : columns.findIndex((c) => named.test(c));
+    if (columns !== null && slot < 0) continue;
+    const rest = sql.slice((m.index ?? 0) + m[0].length);
+    const values = /^\s*(?:OVERRIDING\s+(?:SYSTEM|USER)\s+VALUE\s+)?VALUES\b/i.exec(rest);
+    if (!values) {
+      if (/^\s*DEFAULT\s+VALUES\b/i.test(rest)) continue;
+      return false;
+    }
+    const rows = valuesRows(rest, values[0].length);
+    if (!rows) return false;
+    const asIs = (v: string | undefined) => v !== undefined && AS_IS.test(v);
+    if (!rows.every((r) => (slot < 0 ? r.every(asIs) : asIs(r[slot])))) return false;
+  }
+  return true;
+}
 
 // Whether every statement in `window` naming `table` uses `column` in a way
 // an enum of the same labels serves exactly: compared (`=`, `<>`, `IN`,
 // `ANY`, `IS NULL`) with a parameter, a literal or the column itself — bare,
-// or qualified by its table, an alias of it or `EXCLUDED`; listed in the
-// outer select, an insert, `GROUP BY` or `ORDER BY`; or counted. An
-// `INSERT … SELECT` naming the table is refused, column list or not — its
-// source may be text — and so is a set operation.
+// or qualified by its table, an alias of it or `EXCLUDED`, in a statement
+// without a subquery; listed in the outer select, an insert, `GROUP BY` or
+// `ORDER BY`; or counted. An insert into the table gives the column only a
+// parameter, a literal, NULL or DEFAULT; one from a query is refused, and so
+// is a set operation, a natural join, a MERGE, and a statement `blank` can't
+// read.
 export function enumSafe(window: FingerprintWindow[], table: string, column: string): boolean {
   const col = identRe(column);
   const mention = new RegExp(`(?:${IDENT}\\.){0,2}${col}`, "gi");
@@ -188,7 +318,12 @@ export function enumSafe(window: FingerprintWindow[], table: string, column: str
       .filter((a) => a.startsWith('"') || !NOT_AN_ALIAS.has(a.toLowerCase()))
       .map((a) => (a.startsWith('"') ? a.slice(1, -1).replaceAll('""', '"') : a.toLowerCase()));
     const own = [table, "excluded", ...aliases].map(identRe).join("|");
-    const value = `(?:${PARAM}|${LITERAL}|(?:(?:${IDENT}\\.)?(?:${own})\\.)?${col})`;
+    // The column itself, as the other side of a comparison — only in a
+    // statement of one scope: in a subquery, a bare or aliased name may be
+    // another table's same-named text column (`EXISTS (SELECT 1 FROM h
+    // WHERE status = o.status)`).
+    const itself = SUBQUERY.test(sql) ? "(?!)" : `(?:(?:${IDENT}\\.)?(?:${own})\\.)?${col}`;
+    const value = `(?:${PARAM}|${LITERAL}|${itself})`;
     const compared = [
       new RegExp(`^${OP}\\s*(?:${value}|ANY\\s*\\(\\s*${PARAM}\\s*\\))${ENDS}`, "i"),
       new RegExp(`^(?:NOT\\s+)?IN\\s*\\(\\s*${LIST}(?:\\s*,\\s*${LIST})*\\s*\\)`, "i"),
@@ -199,6 +334,7 @@ export function enumSafe(window: FingerprintWindow[], table: string, column: str
       "i",
     );
 
+    const isTable = (word: string) => word === `"${quotedName(table)}"` || word === table;
     // The innermost parenthesis still open before `at`: its callee word, ""
     // for none (a bare parenthesis), or null at the top level.
     const opener = (before: string): string | null => {
@@ -206,14 +342,17 @@ export function enumSafe(window: FingerprintWindow[], table: string, column: str
       for (let i = before.length - 1; i >= 0; i--) {
         if (before[i] === ")") depth++;
         else if (before[i] === "(" && depth-- === 0) {
-          const m = callee.exec(before.slice(0, i));
+          const head = before.slice(0, i);
+          const m = callee.exec(head);
           if (!m) return "";
-          return m[1] ? `"${m[1].replaceAll('""', '"')}"` : (m[2] ?? "").toLowerCase();
+          const word = m[1] ? `"${m[1]}"` : (m[2] ?? "").toLowerCase();
+          // A qualified name is a function (`x.count(…)`) unless it is the table's.
+          const qualified = head.slice(0, m.index).trimEnd().endsWith(".");
+          return qualified && !isTable(word) ? `.${word}` : word;
         }
       }
       return null;
     };
-    const isTable = (word: string) => word === `"${table}"` || word === table;
 
     const safeAt = (at: number, length: number) => {
       const before = sql.slice(0, at).trimEnd();
@@ -228,15 +367,18 @@ export function enumSafe(window: FingerprintWindow[], table: string, column: str
       if (from) return word === null || word === "" || isTable(word) || NOT_A_CALL.has(word);
       return word === null || isTable(word) || LISTS_IN.has(word);
     };
-    const mentions = [...sql.matchAll(mention)];
-    if (mentions.length > 0 && SET_OP.test(sql)) return false;
-    return mentions.every((m) => safeAt(m.index ?? 0, m[0].length));
+    if (WHOLE_ROWS.test(sql) || !insertSafe(sql, table, column)) return false;
+    // A parameter given twice takes one type: the enum, compared with the
+    // column, fails its other use (`$1::text IS NULL OR status = $1`).
+    const params = [...sql.matchAll(/\$(\d+)/g)].map(([, n]) => n);
+    if (new Set(params).size !== params.length) return false;
+    return [...sql.matchAll(mention)].every((m) => safeAt(m.index ?? 0, m[0].length));
   };
 
   return window.every((w) => {
     if (!namedRelations(w.query).includes(table)) return true;
-    if (/^\s*INSERT\b/i.test(w.query) && /\bSELECT\b/i.test(w.query)) return false;
-    return safeIn(blank(w.query));
+    const sql = blank(w.query);
+    return sql !== null && safeIn(sql);
   });
 }
 
