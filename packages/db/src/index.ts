@@ -85,6 +85,7 @@ export {
 } from "./dba-apply-d1.ts";
 export type {
   D1Verification,
+  PostgresProposal,
   PostgresVerification,
   Verification,
 } from "./dba-apply-postgres.ts";
@@ -92,6 +93,7 @@ export {
   applyProposal,
   judgeApplied,
   judgeDropped,
+  judgeRetyped,
   judgeTuned,
   verifyApplied,
 } from "./dba-apply-postgres.ts";
@@ -110,6 +112,13 @@ export {
   MIN_DEAD_SHARE,
   observeAutovacuumLag,
 } from "./dba-observe-postgres-autovacuum.ts";
+export {
+  checkLabels,
+  enumSafe,
+  MAX_TABLE_BYTES,
+  MIN_AVG_WIDTH,
+  observeClosedTextColumns,
+} from "./dba-observe-postgres-retype.ts";
 export type { IndexScanSnapshot } from "./dba-observe-postgres-unused.ts";
 export { observeUnusedIndexes, snapshotIndexScans } from "./dba-observe-postgres-unused.ts";
 export type {
@@ -130,6 +139,8 @@ export type {
   D1QueryEvidence,
   DropIndexProposal,
   Proposal,
+  RetypeColumnProposal,
+  TextedEvidence,
   WorkloadEvidence,
 } from "./dba-proposal.ts";
 export {
@@ -139,6 +150,7 @@ export {
   dropD1IndexProposal,
   dropIndexProposal,
   indexName,
+  retypeColumnProposal,
 } from "./dba-proposal.ts";
 export type { DohResolverOptions } from "./doh-resolver.ts";
 export { createDohResolver } from "./doh-resolver.ts";

@@ -7,7 +7,9 @@ import {
   type FingerprintWindow,
   judgeApplied,
   judgeDropped,
+  judgeRetyped,
   judgeTuned,
+  retypeColumnProposal,
   verifyApplied,
 } from "../src/index.ts";
 import type { PostgresQueryFn } from "../src/postgres.ts";
@@ -295,5 +297,159 @@ describe("applyProposal on a tune", () => {
     };
     await expect(applyProposal(query, p)).rejects.toThrow(/own autovacuum setting/);
     expect(ran).not.toContain(p.ddl);
+  });
+});
+
+const retype = (reads: [string, string, number][], writes: [string, string, number][] = []) =>
+  retypeColumnProposal({
+    schema: "app",
+    table: "orders",
+    column: "status",
+    from: "character varying(32)",
+    labels: ["done", "it's", "open"],
+    check: {
+      name: "orders_status_check",
+      def: "CHECK (((status)::text = ANY ((ARRAY['open'::character varying, 'done'::character varying, 'it''s'::character varying])::text[])))",
+    },
+    columnDefault: { expr: "'open'::character varying", label: "open" },
+    reason: "test",
+    evidence: {
+      rowEstimate: 1000,
+      tableBytes: 8192,
+      avgWidth: 12,
+      reads: reads.map(([fingerprint, query, p95EstimateMs]) => ({
+        fingerprint,
+        query,
+        calls: 10,
+        meanMs: 1,
+        p95EstimateMs,
+      })),
+      writes: writes.map(([fingerprint, query, p95EstimateMs]) => ({
+        fingerprint,
+        query,
+        calls: 10,
+        meanMs: 1,
+        p95EstimateMs,
+      })),
+    },
+  });
+
+describe("retypeColumnProposal", () => {
+  it("renders one atomic DO block each way: the enum in, then the column's own type, default and CHECK back", () => {
+    const p = retype([]);
+    expect(p.to).toMatch(/^nlqdb_orders_status_[0-9a-f]{8}$/);
+    const to = `"app"."${p.to}"`;
+    expect(p.ddl).toBe(
+      [
+        "DO $nlqdb$ BEGIN",
+        "SET LOCAL lock_timeout = '3s';",
+        `CREATE TYPE ${to} AS ENUM ('done', 'it''s', 'open');`,
+        `ALTER TABLE "app"."orders" DROP CONSTRAINT "orders_status_check", ALTER COLUMN "status" DROP DEFAULT, ALTER COLUMN "status" TYPE ${to} USING "status"::text::${to}, ALTER COLUMN "status" SET DEFAULT 'open'::${to};`,
+        `ANALYZE "app"."orders" ("status");`,
+        "END $nlqdb$",
+      ].join("\n"),
+    );
+    expect(p.inverse).toBe(
+      [
+        "DO $nlqdb$ BEGIN",
+        "SET LOCAL lock_timeout = '3s';",
+        `ALTER TABLE "app"."orders" ALTER COLUMN "status" DROP DEFAULT, ALTER COLUMN "status" TYPE character varying(32) USING "status"::text, ALTER COLUMN "status" SET DEFAULT 'open'::character varying, ADD CONSTRAINT "orders_status_check" CHECK (((status)::text = ANY ((ARRAY['open'::character varying, 'done'::character varying, 'it''s'::character varying])::text[])));`,
+        `DROP TYPE ${to};`,
+        `ANALYZE "app"."orders" ("status");`,
+        "END $nlqdb$",
+      ].join("\n"),
+    );
+  });
+
+  it("refuses a column that isn't text, and a label that would end the DO block", () => {
+    expect(() =>
+      retypeColumnProposal({
+        ...retype([]),
+        from: "integer",
+        check: { name: "c", def: "" },
+        columnDefault: null,
+      }),
+    ).toThrow(/not a text column/);
+    expect(() =>
+      retypeColumnProposal({
+        ...retype([]),
+        labels: ["a$nlqdb$b"],
+        check: { name: "c", def: "" },
+        columnDefault: null,
+      }),
+    ).toThrow(/\$nlqdb\$/);
+  });
+});
+
+describe("judgeRetyped", () => {
+  const GROUPED = "SELECT status, count(*) FROM app.orders GROUP BY status";
+  const UPDATE = "UPDATE app.orders SET status = $1 WHERE id = $2";
+  const texted = (fingerprint: string, query: string, p95: number): FingerprintWindow => ({
+    ...window(fingerprint, p95),
+    query,
+  });
+
+  it("finds each statement again by its text: the retype gave it a new queryid", () => {
+    const p = retype([["r", GROUPED, 18]], [["w", UPDATE, 1]]);
+    expect(judgeRetyped(p, [texted("r2", GROUPED, 13.5), texted("w2", UPDATE, 1)])).toEqual({
+      verdict: "keep",
+      fingerprint: "r",
+      beforeP95Ms: 18,
+      afterP95Ms: 13.5,
+    });
+  });
+
+  it("reverts on a read or a write more than 10 % slower", () => {
+    const p = retype([["r", GROUPED, 18]], [["w", UPDATE, 1]]);
+    expect(judgeRetyped(p, [texted("r2", GROUPED, 13), texted("w2", UPDATE, 1.2)])).toMatchObject({
+      verdict: "revert",
+      fingerprint: "w",
+    });
+    expect(judgeRetyped(p, [texted("x", "SELECT 2", 1)]).verdict).toBe("unmeasured");
+  });
+});
+
+describe("verifyApplied on a retype", () => {
+  const GROUPED = "SELECT status, count(*) FROM app.orders GROUP BY status";
+  const p = retype([["r", GROUPED, 2]]);
+  const regressed = [{ ...window("r2", 5), query: GROUPED }];
+  // The catalog read answers whether the column still has nlqdb's enum.
+  const db = (retyped: boolean) => {
+    const ran: string[] = [];
+    const query: PostgresQueryFn = async (sql) => {
+      ran.push(sql.includes("pg_attribute") ? "retyped?" : sql);
+      const rows = sql.includes("pg_attribute") && retyped ? [{ "?column?": 1 }] : [];
+      return { rows, rowCount: rows.length };
+    };
+    return { ran, query };
+  };
+
+  it("restores the column, then vacuums the rewritten table", async () => {
+    const { ran, query } = db(true);
+    expect((await verifyApplied(query, p, regressed)).verdict).toBe("revert");
+    expect(ran).toEqual(["retyped?", p.inverse, 'VACUUM "app"."orders"']);
+  });
+
+  it("leaves a column the owner retyped since the apply", async () => {
+    const { ran, query } = db(false);
+    expect(await verifyApplied(query, p, regressed)).toMatchObject({
+      verdict: "unmeasured",
+      reason: expect.stringMatching(/retyped since the apply/),
+    });
+    expect(ran).toEqual(["retyped?"]);
+  });
+});
+
+describe("applyProposal on a retype", () => {
+  it("vacuums after the DO block; a failed vacuum leaves the applied retype standing", async () => {
+    const p = retype([]);
+    const ran: string[] = [];
+    const query: PostgresQueryFn = async (sql) => {
+      ran.push(sql);
+      if (sql.startsWith("VACUUM")) throw new Error("canceled");
+      return { rows: [], rowCount: 0 };
+    };
+    await applyProposal(query, p);
+    expect(ran).toEqual([p.ddl, 'VACUUM "app"."orders"']);
   });
 });

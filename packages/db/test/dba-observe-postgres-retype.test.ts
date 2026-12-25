@@ -1,0 +1,151 @@
+import { describe, expect, it } from "vitest";
+import {
+  checkLabels,
+  enumSafe,
+  type FingerprintWindow,
+  MAX_TABLE_BYTES,
+  MIN_AVG_WIDTH,
+  observeClosedTextColumns,
+} from "../src/index.ts";
+import type { PostgresQueryFn } from "../src/postgres.ts";
+
+const seen = (fingerprint: string, sql: string): FingerprintWindow => ({
+  fingerprint,
+  query: sql,
+  calls: 10,
+  totalMs: 10,
+  meanMs: 1,
+  p95EstimateMs: 2,
+  rows: 10,
+});
+
+describe("checkLabels", () => {
+  it("reads the set from a text or a varchar column's IN check, quotes unescaped", () => {
+    expect(
+      checkLabels("CHECK ((status = ANY (ARRAY['open'::text, 'it''s'::text])))", "status"),
+    ).toEqual(["open", "it's"]);
+    expect(
+      checkLabels(
+        "CHECK (((kind)::text = ANY ((ARRAY['a'::character varying, 'b'::character varying])::text[])))",
+        "kind",
+      ),
+    ).toEqual(["a", "b"]);
+    expect(checkLabels(`CHECK (("Kind" = ANY (ARRAY['a'::text])))`, `"Kind"`)).toEqual(["a"]);
+  });
+
+  it("refuses any other check: another column, a range, a call, an empty or too-long label", () => {
+    const def = "CHECK ((status = ANY (ARRAY['open'::text])))";
+    expect(checkLabels(def, "state")).toBeNull();
+    expect(checkLabels("CHECK ((length(status) < 10))", "status")).toBeNull();
+    expect(checkLabels("CHECK ((lower(status) = ANY (ARRAY['a'::text])))", "status")).toBeNull();
+    expect(
+      checkLabels("CHECK ((status = ANY (ARRAY['a'::text, upper('b'::text)])))", "status"),
+    ).toBeNull();
+    expect(checkLabels("CHECK ((status = ANY (ARRAY[''::text])))", "status")).toBeNull();
+    expect(
+      checkLabels(`CHECK ((status = ANY (ARRAY['${"x".repeat(64)}'::text])))`, "status"),
+    ).toBeNull();
+  });
+});
+
+describe("enumSafe", () => {
+  const safe = (...sql: string[]) =>
+    enumSafe(
+      sql.map((q, i) => seen(String(i), q)),
+      "orders",
+      "status",
+    );
+
+  it("allows comparing with a parameter, a literal or itself, listing, grouping and counting", () => {
+    expect(
+      safe(
+        "SELECT id, status FROM orders WHERE status = $1 AND amount > $2",
+        "SELECT count(*) FROM orders WHERE status IN ($1, $2, $3)",
+        "SELECT * FROM orders WHERE status <> $1 OR status IS NULL ORDER BY status DESC, id",
+        "SELECT status, count(status) FROM orders GROUP BY status",
+        'INSERT INTO "app"."orders" ("id", "status") VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status',
+        "UPDATE orders SET status = $1 WHERE id = $2 RETURNING status",
+        "SELECT o.id FROM orders o WHERE o.status = ANY ($1)",
+        "SELECT lower(status) FROM users",
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses text the enum can't stand in for: a text cast, a text column, a function, LIKE, INSERT … SELECT", () => {
+    expect(safe("SELECT 1 FROM orders WHERE status = $1::text")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE status = ANY ($1::text[])")).toBe(false);
+    expect(safe("SELECT 1 FROM orders o JOIN labels l ON l.name = o.status")).toBe(false);
+    expect(safe("SELECT 1 FROM orders o JOIN labels l ON o.status = l.name")).toBe(false);
+    expect(safe("SELECT lower(status) FROM orders")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE coalesce(status, note) = $1")).toBe(false);
+    expect(safe("SELECT 1 FROM orders WHERE status LIKE $1")).toBe(false);
+    expect(safe("SELECT status || $1 FROM orders")).toBe(false);
+    expect(safe("INSERT INTO orders (id, status) SELECT id, label FROM staging")).toBe(false);
+    expect(safe("INSERT INTO orders SELECT * FROM staging")).toBe(false);
+  });
+});
+
+describe("observeClosedTextColumns", () => {
+  const candidate = {
+    table_name: "orders",
+    column_name: "status",
+    column_ident: "status",
+    column_type: "text",
+    check_name: "orders_status_check",
+    check_def:
+      "CHECK ((status = ANY (ARRAY['shipped'::text, 'awaiting_payment'::text, 'cancelled'::text])))",
+    default_expr: "'awaiting_payment'::text",
+    avg_width: 12,
+    row_estimate: 100_000,
+    table_bytes: 8_000_000,
+  };
+  // The catalog read answers these candidates; the collation sort answers the
+  // labels sorted (as the database's default collation would).
+  const db = (...rows: Record<string, unknown>[]) => {
+    const params: unknown[][] = [];
+    const query: PostgresQueryFn = async (sql, p) => {
+      params.push(p);
+      if (sql.includes("json_array_elements_text")) {
+        const sorted = (JSON.parse(String(p[0])) as string[]).sort().map((l) => ({ l }));
+        return { rows: sorted, rowCount: sorted.length };
+      }
+      return { rows, rowCount: rows.length };
+    };
+    return { params, query };
+  };
+  const window = [
+    seen("r", "SELECT status, count(*) FROM app.orders GROUP BY status"),
+    seen("w", "UPDATE app.orders SET status = $1 WHERE id = $2"),
+  ];
+
+  it("proposes the enum in collation order, judged on its table's reads and writes, the text kept for verify", async () => {
+    const { params, query } = db(candidate);
+    const [p, ...rest] = await observeClosedTextColumns(query, "app", window);
+    expect(params[0]).toEqual(["app", MIN_AVG_WIDTH, MAX_TABLE_BYTES]);
+    expect(rest).toEqual([]);
+    expect(p).toMatchObject({
+      kind: "retype_column",
+      table: "orders",
+      column: "status",
+      from: "text",
+      labels: ["awaiting_payment", "cancelled", "shipped"],
+      evidence: { avgWidth: 12, rowEstimate: 100_000 },
+    });
+    expect(p?.evidence.reads).toMatchObject([{ fingerprint: "r", query: window[0]?.query }]);
+    expect(p?.evidence.writes).toMatchObject([{ fingerprint: "w", query: window[1]?.query }]);
+    expect(p?.ddl).toContain(`SET DEFAULT 'awaiting_payment'::"app"."${p?.to}"`);
+    expect(p?.reason).toMatch(/^orders\.status holds one of the 3 values .* sheds about 781 kB/);
+  });
+
+  it("proposes nothing for a default outside the set, an unread table, or an unsafe use", async () => {
+    const outside = db({ ...candidate, default_expr: "'lost'::text" });
+    expect(await observeClosedTextColumns(outside.query, "app", window)).toEqual([]);
+    const unread = db(candidate);
+    expect(
+      await observeClosedTextColumns(unread.query, "app", [window[1] as FingerprintWindow]),
+    ).toEqual([]);
+    const unsafe = db(candidate);
+    const like = [...window, seen("l", "SELECT id FROM app.orders WHERE status LIKE $1")];
+    expect(await observeClosedTextColumns(unsafe.query, "app", like)).toEqual([]);
+  });
+});

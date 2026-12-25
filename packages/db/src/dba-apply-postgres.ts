@@ -14,10 +14,12 @@ import type {
   CreateIndexProposal,
   DropIndexProposal,
   Proposal,
+  RetypeColumnProposal,
   WorkloadEvidence,
 } from "./dba-proposal.ts";
 import { withDbaSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
+import { quoteIdent } from "./render-byo-postgres.ts";
 
 // `GLOBAL-043` item 7's regression bound (after > before × 1.1 reverts).
 export const REGRESSION_BOUND = 1.1;
@@ -47,6 +49,10 @@ export type D1Verification =
   | Unmeasured;
 
 export type Verification = PostgresVerification | D1Verification;
+
+// The proposals the Postgres loop applies: the ledger's union and the kinds
+// still proven by direct call before they join it.
+export type PostgresProposal = Proposal | RetypeColumnProposal;
 
 // Pure: the verdict for an applied proposal over the window after its apply.
 export function judgeApplied(
@@ -122,13 +128,27 @@ export function judgeTuned(
   return judgeOnTable([...reads, ...writes], reads, after);
 }
 
+// Pure: a `retype_column` verdict. The enum's casts and comparisons touch
+// reads and writes alike, so both guard; the reads, scanning a smaller table,
+// are the gain. A statement on the column has a new queryid after the retype,
+// so the window after is matched to the proposal's fingerprints by text.
+export function judgeRetyped(
+  proposal: RetypeColumnProposal,
+  after: FingerprintWindow[],
+): PostgresVerification {
+  const { reads, writes } = proposal.evidence;
+  const before = new Map([...reads, ...writes].map((e) => [e.query, e.fingerprint]));
+  const matched = after.map((w) => ({ ...w, fingerprint: before.get(w.query) ?? w.fingerprint }));
+  return judgeOnTable([...reads, ...writes], reads, matched);
+}
+
 // Runs the proposal's DDL. A failed `CONCURRENTLY` build leaves an invalid
 // index under the proposal's name, so its inverse clears it before the error
 // is rethrown — except when the name was already taken (42P07): that index
 // isn't this apply's to drop. A failed drop is only rethrown: the index is
 // still there (at worst marked invalid, which a retried drop clears), so
 // building it again would fail on its taken name.
-export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promise<void> {
+export function applyProposal(query: PostgresQueryFn, proposal: PostgresProposal): Promise<void> {
   return withDbaSpan("db.apply", `apply_${proposal.kind}`, proposal.schema, async () => {
     if (proposal.kind === "tune_autovacuum") await assertNoOwnAutovacuum(query, proposal);
     try {
@@ -138,7 +158,19 @@ export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promi
       if (proposal.kind === "create_index" && !taken) await query(proposal.inverse, []);
       throw err;
     }
+    if (proposal.kind === "retype_column") await revacuum(query, proposal);
   });
+}
+
+// A retype rewrites its table without its visibility map, so every
+// index-only scan on it fetches the heap until a vacuum marks the pages
+// all-visible again — and a rewrite leaves no dead rows to trigger one.
+// `VACUUM` can't run in the `DO` block's transaction, and takes no lock the
+// app's queries wait on; a failure only leaves that to autovacuum, so the
+// change it follows still stands.
+async function revacuum(query: PostgresQueryFn, proposal: RetypeColumnProposal) {
+  const table = `${quoteIdent(proposal.schema)}.${quoteIdent(proposal.table)}`;
+  await query(`VACUUM ${table}`, []).catch(() => {});
 }
 
 // A tune's `RESET` is its exact inverse only while the table has no setting
@@ -170,6 +202,43 @@ async function isStillTuned(query: PostgresQueryFn, proposal: AutovacuumProposal
   return rows.length > 0;
 }
 
+// After the apply the owner may have retyped the column again; the inverse
+// would then cast their type, not nlqdb's enum.
+const STILL_RETYPED_SQL = `
+SELECT 1 FROM pg_catalog.pg_attribute a
+JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+WHERE n.nspname = $1 AND c.relname = $2 AND a.attname = $3
+  AND t.typname = $4 AND t.typnamespace = n.oid AND NOT a.attisdropped`;
+
+async function isStillRetyped(query: PostgresQueryFn, proposal: RetypeColumnProposal) {
+  const { schema, table, column, to } = proposal;
+  const { rows } = await query(STILL_RETYPED_SQL, [schema, table, column, to]);
+  return rows.length > 0;
+}
+
+// Whether nlqdb's change is still in place to undo; a verdict that says why
+// not, if it isn't.
+async function stillOurs(
+  query: PostgresQueryFn,
+  proposal: PostgresProposal,
+): Promise<Unmeasured | null> {
+  if (proposal.kind === "tune_autovacuum" && !(await isStillTuned(query, proposal))) {
+    return {
+      verdict: "unmeasured",
+      reason: `its table ran slower, but ${proposal.table}'s autovacuum scale factor was changed since the tune; not reset, so the owner's setting stands`,
+    };
+  }
+  if (proposal.kind === "retype_column" && !(await isStillRetyped(query, proposal))) {
+    return {
+      verdict: "unmeasured",
+      reason: `its table ran slower, but ${proposal.table}.${proposal.column} was retyped since the apply; not restored, so the owner's type stands`,
+    };
+  }
+  return null;
+}
+
 // Judges an applied proposal and, on a regression, runs its inverse before
 // returning — the revert is part of verify, so no caller can skip it. A drop's
 // inverse is a `CONCURRENTLY` rebuild: one that fails past its catalog entry
@@ -182,7 +251,7 @@ async function isStillTuned(query: PostgresQueryFn, proposal: AutovacuumProposal
 // own `CONCURRENTLY` build runs: never dropped.
 export function verifyApplied(
   query: PostgresQueryFn,
-  proposal: Proposal,
+  proposal: PostgresProposal,
   after: FingerprintWindow[],
 ): Promise<PostgresVerification> {
   return withDbaSpan("db.verify", `verify_${proposal.kind}`, proposal.schema, async (span) => {
@@ -191,19 +260,18 @@ export function verifyApplied(
         ? judgeDropped(proposal, after)
         : proposal.kind === "tune_autovacuum"
           ? judgeTuned(proposal, after)
-          : judgeApplied(proposal, after);
+          : proposal.kind === "retype_column"
+            ? judgeRetyped(proposal, after)
+            : judgeApplied(proposal, after);
     span.setAttribute("nlqdb.dba.verdict", v.verdict);
     if (v.verdict !== "revert") return v;
     // A verdict, not a throw: the `dba_verify` job would retry a throw hourly
     // forever, and nothing of nlqdb's is left to undo.
-    if (proposal.kind === "tune_autovacuum" && !(await isStillTuned(query, proposal))) {
-      return {
-        verdict: "unmeasured",
-        reason: `its table ran slower, but ${proposal.table}'s autovacuum scale factor was changed since the tune; not reset, so the owner's setting stands`,
-      };
-    }
+    const gone = await stillOurs(query, proposal);
+    if (gone) return gone;
     try {
       await query(proposal.inverse, []);
+      if (proposal.kind === "retype_column") await revacuum(query, proposal);
     } catch (err) {
       const taken = (err as { code?: unknown }).code === "42P07";
       if (proposal.kind === "drop_index" && !taken) {

@@ -6,7 +6,8 @@
 // a union member, a compiler arm and an inverse — nothing else.
 // `createIndexProposal` renders Postgres DDL, `createD1IndexProposal` SQLite's;
 // `dropIndexProposal` renders Postgres's drop, `dropD1IndexProposal` SQLite's;
-// `autovacuumProposal` is Postgres only (SQLite has no vacuum daemon).
+// `autovacuumProposal` is Postgres only (SQLite has no vacuum daemon), and so
+// is `retypeColumnProposal` (SQLite has no enum).
 
 import { quoteIdent } from "./render-byo-postgres.ts";
 
@@ -99,6 +100,42 @@ export type AutovacuumProposal = {
     writes: WorkloadEvidence[];
   };
 };
+
+// Playbook kind 3 (`GLOBAL-043` item 8): a text column whose CHECK already
+// closes it to a fixed set of values, retyped to an enum of exactly that set
+// — 4 bytes a row instead of the label, so its table and indexes shrink and
+// whole-table reads (a `GROUP BY` on it) wade through fewer pages. The writes
+// it accepts don't change: the enum rejects what the CHECK rejected. Verify
+// re-reads its table's fingerprints — the reads are the gain, any read or
+// write more than 10 % slower reverts. `from` is the column's type as
+// `format_type` names it; `labels` the enum's values in the column's
+// collation order, so `ORDER BY` on it returns what it did as text. Its
+// fingerprints carry their text: a statement on the retyped column plans with
+// the enum's operators, so `pg_stat_statements` files it under a new queryid,
+// and verify finds it again by its text.
+export type RetypeColumnProposal = {
+  kind: "retype_column";
+  tier: 1;
+  schema: string;
+  table: string;
+  column: string;
+  from: string;
+  to: string;
+  labels: string[];
+  ddl: string;
+  inverse: string;
+  reason: string;
+  evidence: {
+    rowEstimate: number;
+    tableBytes: number;
+    // `pg_stats.avg_width` of the column as text, in bytes.
+    avgWidth: number;
+    reads: TextedEvidence[];
+    writes: TextedEvidence[];
+  };
+};
+
+export type TextedEvidence = WorkloadEvidence & { query: string };
 
 // One D1 query text as a window saw it, per run: D1 bills rows read and rows
 // written — an index adds one written row per indexed write — and keeps no
@@ -232,5 +269,74 @@ export function autovacuumProposal(
     ...p,
     ddl: `ALTER TABLE ${table} SET (autovacuum_vacuum_scale_factor = ${p.scaleFactor.to})`,
     inverse: `ALTER TABLE ${table} RESET (autovacuum_vacuum_scale_factor)`,
+  };
+}
+
+// One statement, so it runs atomically on any driver (postgres.js sends one
+// statement per query): a `DO` block creates the enum and retypes the column,
+// dropping the CHECK the enum replaces (its text comparison no longer parses)
+// and re-setting the default as the enum's. The retype rewrites the table
+// under an ACCESS EXCLUSIVE lock — the observer caps the table's size — and
+// `lock_timeout` keeps it from queueing behind a long transaction while every
+// other query on the table queues behind it. The inverse restores the column's
+// own type, default and CHECK, then drops the enum. Each ends by analysing the
+// column: a retype discards its statistics, and autovacuum won't re-gather
+// them until the table's writes add up — until then every plan on it guesses.
+// No `IF EXISTS` anywhere:
+// a type name taken or a CHECK gone since the observe window fails loud.
+const DO_TAG = "$nlqdb$";
+const LOCK_TIMEOUT = "SET LOCAL lock_timeout = '3s';";
+const TEXT_TYPE = /^(?:text|character varying(?:\(\d+\))?)$/;
+const sqlLiteral = (s: string) => `'${s.replaceAll("'", "''")}'`;
+const doBlock = (...statements: string[]) => {
+  const body = [LOCK_TIMEOUT, ...statements].join("\n");
+  if (body.includes(DO_TAG)) throw new Error(`retype body contains ${DO_TAG}`);
+  return `DO ${DO_TAG} BEGIN\n${body}\nEND ${DO_TAG}`;
+};
+
+export function retypeColumnProposal(
+  p: Omit<RetypeColumnProposal, "kind" | "tier" | "to" | "ddl" | "inverse"> & {
+    // The CHECK the enum replaces, as `pg_get_constraintdef` renders it.
+    check: { name: string; def: string };
+    // The column's default as `pg_get_expr` renders it, and its label.
+    columnDefault: { expr: string; label: string } | null;
+  },
+): RetypeColumnProposal {
+  const { check, columnDefault, ...rest } = p;
+  if (!TEXT_TYPE.test(p.from)) throw new Error(`not a text column: ${p.from}`);
+  const name = indexName(p.table, [p.column]);
+  const to = `${quoteIdent(p.schema)}.${quoteIdent(name)}`;
+  const table = `${quoteIdent(p.schema)}.${quoteIdent(p.table)}`;
+  const col = quoteIdent(p.column);
+  const dropDefault = columnDefault ? [`ALTER COLUMN ${col} DROP DEFAULT`] : [];
+  const setDefault = (expr: string) =>
+    columnDefault ? [`ALTER COLUMN ${col} SET DEFAULT ${expr}`] : [];
+  const retype = [
+    `DROP CONSTRAINT ${quoteIdent(check.name)}`,
+    ...dropDefault,
+    `ALTER COLUMN ${col} TYPE ${to} USING ${col}::text::${to}`,
+    ...setDefault(`${sqlLiteral(columnDefault?.label ?? "")}::${to}`),
+  ];
+  const restore = [
+    ...dropDefault,
+    `ALTER COLUMN ${col} TYPE ${p.from} USING ${col}::text`,
+    ...setDefault(columnDefault?.expr ?? ""),
+    `ADD CONSTRAINT ${quoteIdent(check.name)} ${check.def}`,
+  ];
+  return {
+    kind: "retype_column",
+    tier: 1,
+    ...rest,
+    to: name,
+    ddl: doBlock(
+      `CREATE TYPE ${to} AS ENUM (${p.labels.map(sqlLiteral).join(", ")});`,
+      `ALTER TABLE ${table} ${retype.join(", ")};`,
+      `ANALYZE ${table} (${col});`,
+    ),
+    inverse: doBlock(
+      `ALTER TABLE ${table} ${restore.join(", ")};`,
+      `DROP TYPE ${to};`,
+      `ANALYZE ${table} (${col});`,
+    ),
   };
 }
