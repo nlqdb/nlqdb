@@ -429,8 +429,9 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
   // is 4 bytes, so those scans read a smaller table.
   it("proposes an enum for a text column its CHECK closes; retyped, its whole-table read speeds up and verify keeps it; a regression restores the text column", async () => {
     const ORDERS = "dba_synth.orders";
-    // Closed the same way, but its index's operator class has no enum twin:
-    // the retype would fail rebuilding it, so it is never proposed.
+    // Closed the same way, but each column's index has an operator class the
+    // enum can't take (text_pattern_ops; bpchar_ops, default only for
+    // char(n)): the retype would fail rebuilding it, so neither is proposed.
     const PARCELS = "dba_synth.parcels";
     const LABELS = [
       "shipped_to_customer_address",
@@ -485,12 +486,13 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     );
     await conn.query(`VACUUM ANALYZE ${ORDERS}`, []);
     await conn.query(
-      `CREATE TABLE ${PARCELS} (status text CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})))`,
+      `CREATE TABLE ${PARCELS} (status text CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})), bin text CHECK (bin IN (${LABELS.map((l) => `'${l}'`).join(", ")})))`,
       [],
     );
     await conn.query(`CREATE INDEX ON ${PARCELS} (status text_pattern_ops)`, []);
+    await conn.query(`CREATE INDEX ON ${PARCELS} USING hash (bin bpchar_ops)`, []);
     await conn.query(
-      `INSERT INTO ${PARCELS} SELECT (ARRAY[${LABELS.map((l) => `'${l}'`).join(", ")}])[1 + g % 4] FROM generate_series(1, 1000) g`,
+      `INSERT INTO ${PARCELS} SELECT l, l FROM (SELECT (ARRAY[${LABELS.map((l) => `'${l}'`).join(", ")}])[1 + g % 4] AS l FROM generate_series(1, 1000) g) s`,
       [],
     );
     await conn.query(`ANALYZE ${PARCELS}`, []);

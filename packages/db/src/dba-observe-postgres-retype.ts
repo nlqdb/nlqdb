@@ -9,9 +9,10 @@
 //   default, if any, is one of those labels;
 // - nothing else depends on it — no view, FK, trigger, policy, generated
 //   column, statistics object, other CHECK, or expression / partial index
-//   (a plain btree or hash index the retype rebuilds — not one with its own
-//   operator class or collation on the column, or of another method: the
-//   enum has none of those, so the retype would fail);
+//   (a plain btree or hash index the retype rebuilds — keyed on the column
+//   only by `text_ops` in its collation: another operator class (even
+//   `bpchar_ops`, default for char(n) but taking text), collation or method
+//   has no enum twin, so the retype would fail);
 // - every statement of the window that names it compares it only with a
 //   parameter, a literal or itself, lists it in its outer select, or counts
 //   it (`enumSafe`): an enum compared with text, matched with it in a CASE,
@@ -88,7 +89,8 @@ WHERE n.nspname = $1 AND k.contype = 'c' AND k.convalidated AND cardinality(k.co
             SELECT 1 FROM generate_series(0, i.indnkeyatts - 1) key
             JOIN pg_catalog.pg_opclass o ON o.oid = i.indclass[key]
             WHERE i.indkey[key] = a.attnum
-              AND (NOT o.opcdefault OR i.indcollation[key] <> a.attcollation))))
+              AND (NOT (o.opcdefault AND o.opcintype = 'pg_catalog.text'::regtype)
+                   OR i.indcollation[key] <> a.attcollation))))
   )
 ORDER BY c.relname, a.attname`;
 
