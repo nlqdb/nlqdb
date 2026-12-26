@@ -16,7 +16,7 @@ run. Current state only — no changelog. History: `git log` +
 **Top `blocked-by-human` bullet:** **Stop other projects draining the shared D1 read cap** (37 d, since 11-18; 12-23 closed at 104 %). Queue **depth 16**. Open PRs at step 0: 0 (0 drafts).
 **Dark (rule 8, reported not pulled):** engine **#8 BIRD 0.5382** (146 d) / **#9 Spider 0.2222** (153 d, async multi-window resume); rows **#4/#5** stranger-dependent (N=0 until launch); row **#15** opencheck lane (remedy costs money ⇒ rule 4).
 **Anti-rut (rule 7):** suspended while the `daily.md` step-2 sequence runs.
-**Rule 6:** green — at `8d88901` (#1382, 12-25 15:58 UTC) CI, Dogfood write, Deploy API, Deploy — Canary, Release npm and Security passed; web, MCP and docs last deployed green 12-24 08:54, CLI 12-22 09:12. Local `typecheck`, `check` and `test` green (api 1,878, db 412 — the local-D1 unused-index test hits vitest's 5 s timeout only under the full parallel workspace run and passes in its package run); the Postgres suites (`packages/db` `*.pg.test.ts`) green on a local Postgres 16 with `pg_stat_statements`.
+**Rule 6:** green — at `8d88901` (#1382, 12-25 15:58 UTC) CI, Dogfood write, Deploy API, Deploy — Canary, Release npm and Security passed; web, MCP and docs last deployed green 12-24 08:54, CLI 12-22 09:12. Local `typecheck`, `check` and `test` green (api 1,878, db 413 — the local-D1 unused-index test hits vitest's 5 s timeout only under the full parallel workspace run and passes in its package run); the Postgres suites (`packages/db` `*.pg.test.ts`) green on a local Postgres 16 with `pg_stat_statements`.
 
 | # | Metric | Value | Target / note |
 |---|--------|-------|------|
