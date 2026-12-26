@@ -177,6 +177,24 @@ describe.skipIf(!url)("the enum-retype judge on a real Postgres", () => {
     }
   });
 
+  it("runs no function an app role planted in a unique index's predicate, which building the twin's copy would fold", async () => {
+    await sql.unsafe(`CREATE SEQUENCE app.planted;
+      CREATE FUNCTION app.planted_pred(int) RETURNS bool LANGUAGE plpgsql IMMUTABLE
+        AS $$ BEGIN PERFORM pg_catalog.nextval('app.planted'); RETURN true; END $$;
+      CREATE UNIQUE INDEX tickets_amount_key ON app.tickets (amount) WHERE app.planted_pred(1)`);
+    await sql.unsafe("SELECT pg_catalog.setval('app.planted', 1, false)");
+    try {
+      const window = [seen("a", "SELECT status FROM tickets WHERE status = $1")];
+      expect(await judgeEnumRetype(conn.query, target, window)).toEqual({ safe: true, judged: 1 });
+      const [r] = await sql.unsafe("SELECT is_called FROM app.planted");
+      expect(r?.["is_called"]).toBe(false);
+    } finally {
+      await sql.unsafe(
+        "DROP INDEX app.tickets_amount_key; DROP FUNCTION app.planted_pred; DROP SEQUENCE app.planted",
+      );
+    }
+  });
+
   it("fails closed on a read-only connection", async () => {
     const ro = openByoPostgres(url as string, {
       readOnly: true,

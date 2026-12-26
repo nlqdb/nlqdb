@@ -173,6 +173,7 @@ DECLARE
   app_path pg_catalog.text;
   prep pg_catalog.text;
   enum_array pg_catalog.oid;
+  planted pg_catalog.oid[];
   cols pg_catalog.text;
   on_real pg_catalog.text;
   s pg_catalog.record;
@@ -211,15 +212,27 @@ BEGIN
   WHERE a.attrelid = rel AND a.attnum > 0 AND NOT a.attisdropped;
   EXECUTE pg_catalog.format('CREATE TEMP TABLE %I (%s)', tbl, cols);
   -- Its unique keys, so ON CONFLICT infers on the twin what it does on the table.
+  -- Not one whose expression or predicate names a function, operator or type
+  -- outside the pinned catalog: building it, even empty, folds an immutable
+  -- call (WHERE app.f(1)) and runs it as this role. Left out, a statement
+  -- inferring it fails to prepare and refuses.
+  SELECT pg_catalog.array_agg(d.objid) INTO planted FROM pg_catalog.pg_depend d
+  JOIN pg_catalog.pg_index i ON i.indexrelid = d.objid
+  WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid AND i.indrelid = rel
+    AND d.refclassid IN ('pg_catalog.pg_proc'::pg_catalog.regclass::pg_catalog.oid,
+      'pg_catalog.pg_operator'::pg_catalog.regclass::pg_catalog.oid,
+      'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid);
+  planted := COALESCE(planted, '{}');
   FOR s IN SELECT k.conname, pg_catalog.pg_get_constraintdef(k.oid) AS def
-    FROM pg_catalog.pg_constraint k WHERE k.conrelid = rel AND k.contype IN ('p', 'u', 'x')
+    FROM pg_catalog.pg_constraint k
+    WHERE k.conrelid = rel AND k.contype IN ('p', 'u', 'x') AND k.conindid <> ALL (planted)
   LOOP
     EXECUTE pg_catalog.format('ALTER TABLE pg_temp.%I ADD CONSTRAINT %I %s', tbl, s.conname, s.def);
   END LOOP;
   on_real := ' ON ' || pg_catalog.quote_ident(sch) || '.' || pg_catalog.quote_ident(tbl) || ' USING ';
   FOR s IN SELECT pg_catalog.pg_get_indexdef(i.indexrelid) AS def
     FROM pg_catalog.pg_index i
-    WHERE i.indrelid = rel AND i.indisunique
+    WHERE i.indrelid = rel AND i.indisunique AND i.indexrelid <> ALL (planted)
       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = i.indexrelid)
   LOOP
     IF pg_catalog.strpos(s.def, on_real) = 0 THEN RAISE EXCEPTION 'unread index: %', s.def; END IF;

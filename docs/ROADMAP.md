@@ -11,7 +11,8 @@ are defined in `GLOBAL-043` item 9.
 ## 0 — Fix-first
 
 Agent-found defects on kept surfaces. Number: the scorecard row each names.
-None open.
+
+- [ ] Pin `search_path` when `openByoPostgres` opens the connection (`pg_catalog` plus `pg_stat_statements`' schema): under `ALTER DATABASE … SET search_path = app, pg_catalog` the older observers' and apply's SQL (`SNAPSHOT_SQL`, `TABLE_CHECK_SQL`, …) resolve 59 unqualified functions, casts and relations — and every operator, `CANDIDATES_SQL`'s too — to an object the app role planted, run as nlqdb's. Number: unqualified names resolvable from the app schema under a reordered path 59 → 0.
 
 ## 1b — Real-traffic proof
 
