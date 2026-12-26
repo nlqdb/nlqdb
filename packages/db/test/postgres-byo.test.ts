@@ -9,7 +9,11 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { openByoPostgres } from "../src/index.ts";
+import { SESSION_INDEX_DEF_SQL } from "../src/postgres-byo.ts";
 import type { Row } from "../src/types.ts";
+
+// Set first in each query()'s transaction (`postgres-byo.ts`).
+const PIN = "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)";
 
 type Recorded = { text: string; params?: unknown[]; opts?: { simple: boolean } };
 
@@ -48,7 +52,7 @@ function fakeDriver(rowsFor?: (text: string) => Row[]) {
 }
 
 describe("openByoPostgres", () => {
-  it("query() sends the $1-parameterised text + params to sql.unsafe and maps rows + rowCount", async () => {
+  it("query() pins the search path, then sends the $1-parameterised text + params, in one transaction", async () => {
     const fake = fakeDriver((text) =>
       text.includes("SELECT one") ? [{ table_name: "t", column_name: "c" }] : [],
     );
@@ -59,14 +63,33 @@ describe("openByoPostgres", () => {
     const out = await conn.query("SELECT one WHERE n = $1", ["public"]);
     expect(out.rows).toEqual([{ table_name: "t", column_name: "c" }]);
     expect(out.rowCount).toBe(1);
-    expect(fake.calls[0]).toEqual({ text: "SELECT one WHERE n = $1", params: ["public"] });
+    expect(fake.modes).toEqual([undefined]);
+    expect(fake.calls).toEqual([
+      { text: PIN, params: undefined },
+      { text: "SELECT one WHERE n = $1", params: ["public"] },
+    ]);
   });
 
   it("query() defaults missing params to an empty array (never undefined)", async () => {
     const fake = fakeDriver();
     const conn = openByoPostgres("postgres://u:p@byo.example.com/shop", { driver: fake.driver });
     await conn.query("SELECT 1", []);
-    expect(fake.calls[0]?.params).toEqual([]);
+    expect(fake.calls[1]?.params).toEqual([]);
+  });
+
+  it("query() plans an app statement on the session's own path, and runs what a transaction refuses bare", async () => {
+    const fake = fakeDriver();
+    const conn = openByoPostgres("postgres://u:p@byo.example.com/shop", { driver: fake.driver });
+    const bare = [
+      "EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON) SELECT id FROM posts WHERE title = $1",
+      SESSION_INDEX_DEF_SQL,
+      'CREATE INDEX CONCURRENTLY "nlqdb_posts_title" ON "app"."posts" ("title")',
+      'DROP INDEX CONCURRENTLY IF EXISTS "app"."nlqdb_posts_title"',
+      'VACUUM "app"."orders"',
+    ];
+    for (const text of bare) await conn.query(text, []);
+    expect(fake.modes).toEqual([]);
+    expect(fake.calls).toEqual(bare.map((text) => ({ text, params: [] })));
   });
 
   it("query() pre-flight aborts on an already-aborted signal — no query issued", async () => {
@@ -92,7 +115,7 @@ describe("openByoPostgres", () => {
     expect(fake.calls[1]?.opts).toEqual({ simple: false });
   });
 
-  it("readOnly: each query() is its own BEGIN READ ONLY transaction, on query()'s own protocol", async () => {
+  it("readOnly: each query() is its own BEGIN READ ONLY transaction, path pinned, on query()'s own protocol", async () => {
     const fake = fakeDriver();
     const conn = openByoPostgres("postgres://u:p@byo.example.com/shop", {
       driver: fake.driver,
@@ -102,11 +125,17 @@ describe("openByoPostgres", () => {
     await conn.query("SELECT $1", [2]);
     expect(fake.modes).toEqual(["read only", "read only"]);
     expect(fake.calls).toEqual([
+      { text: PIN, params: undefined },
       { text: "SELECT 1", params: [] },
+      { text: PIN, params: undefined },
       { text: "SELECT $1", params: [2] },
     ]);
+    // Tier 1's EXPLAIN of an app statement: read-only still, on the app's path.
+    await conn.query("EXPLAIN (GENERIC_PLAN) SELECT $1", []);
+    expect(fake.modes).toHaveLength(3);
+    expect(fake.calls.at(-1)).toEqual({ text: "EXPLAIN (GENERIC_PLAN) SELECT $1", params: [] });
     await expect(conn.query("SELECT 1; COMMIT; DELETE FROM t", [])).rejects.toThrow(/`;`/);
-    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls).toHaveLength(5);
   });
 
   it("close() ends the underlying connection", async () => {

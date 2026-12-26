@@ -133,6 +133,7 @@ export {
   newTier1Funnel,
   observePostgresWorkload,
   snapshotPostgresStatements,
+  statementsRelation,
   statementWindow,
 } from "./dba-observe-postgres-workload.ts";
 export type {

@@ -29,6 +29,7 @@ import {
 } from "./dba-proposal.ts";
 import { withDbaSpan, withObserveSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
+import { SESSION_INDEX_DEF_SQL } from "./postgres-byo.ts";
 
 // Index oid → its `idx_scan` count.
 export type IndexScanSnapshot = Map<string, number>;
@@ -40,7 +41,6 @@ SELECT i.indexrelid::text AS oid,
        ic.relname AS index_name,
        c.relname AS table_name,
        s.idx_scan::float8 AS scans,
-       pg_catalog.pg_get_indexdef(i.indexrelid) AS index_def,
        pg_catalog.pg_relation_size(i.indexrelid)::float8 AS index_bytes,
        GREATEST(c.reltuples, 0)::float8 AS row_estimate,
        pg_catalog.pg_total_relation_size(c.oid)::float8 AS table_bytes,
@@ -134,19 +134,26 @@ export function observeUnusedIndexes(
     const unused = rows.filter((r) => before.get(String(r["oid"])) === Number(r["scans"]));
     span.setAttribute("nlqdb.dba.droppable", rows.length);
     span.setAttribute("nlqdb.dba.unused", unused.length);
-    const proposals = unused.flatMap((r) => {
+    const touched = unused.flatMap((r) => {
+      const fingerprints = tableFingerprints(window, String(r["table_name"]));
+      return fingerprints.writes.length + fingerprints.reads.length ? [{ r, ...fingerprints }] : [];
+    });
+    const proposals: DropIndexProposal[] = [];
+    for (const { r, reads, writes, writeCalls } of touched) {
       const table = String(r["table_name"]);
-      const { reads, writes, writeCalls } = tableFingerprints(window, table);
-      if (writes.length + reads.length === 0) return [];
+      const { rows: def } = await query(SESSION_INDEX_DEF_SQL, [String(r["oid"])]);
+      const indexDef = def[0]?.["def"];
+      // Dropped since the read: nothing to propose.
+      if (typeof indexDef !== "string") continue;
       const index = String(r["index_name"]);
       const columns = JSON.parse(String(r["columns"])) as string[];
-      return [
+      proposals.push(
         dropIndexProposal({
           schema,
           table,
           index,
           columns,
-          indexDef: String(r["index_def"]),
+          indexDef,
           reason: `No query used the index ${index} on ${table}(${columns.join(", ")}) over the window, while ${writeCalls} writes kept it up to date; dropping it saves that upkeep and its ${Math.round(Number(r["index_bytes"]) / 1024)} kB.`,
           evidence: {
             rowEstimate: Number(r["row_estimate"]),
@@ -156,8 +163,8 @@ export function observeUnusedIndexes(
             writes,
           },
         }),
-      ];
-    });
+      );
+    }
     return proposals.sort(
       (a, b) => b.evidence.indexBytes - a.evidence.indexBytes || a.index.localeCompare(b.index),
     );

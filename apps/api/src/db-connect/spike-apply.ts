@@ -20,6 +20,7 @@ import {
   type PostgresQueryFn,
   type StatementCounters,
   snapshotPostgresStatements,
+  statementsRelation,
   statementWindow,
   type Verification,
   verifyApplied,
@@ -69,8 +70,8 @@ WHERE c.relname LIKE 'nlqdb\\_%'`;
 
 // A completed nlqdb build stays in the statement history after its inverse
 // dropped the index; a failed build is never recorded, so it can retry.
-const HISTORY_SQL = `
-SELECT count(*)::int AS n FROM pg_stat_statements s
+const historySql = (statements: string) => `
+SELECT count(*)::int AS n FROM ${statements} s
 WHERE s.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
   AND s.query ~* '^\\s*CREATE INDEX CONCURRENTLY "?nlqdb_'`;
 
@@ -111,7 +112,7 @@ export async function spikeApplyStep(
       throw new Error(`${applied.length} nlqdb indexes stand; the spike applies one`);
     if (applied[0]) return await measure(query, applied[0], nowSec);
 
-    const { rows: history } = await query(HISTORY_SQL, []);
+    const { rows: history } = await query(historySql(await statementsRelation(query)), []);
     if (Number(history[0]?.["n"]) > 0)
       return {
         step: "spent",

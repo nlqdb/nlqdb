@@ -32,8 +32,12 @@ const SCHEMA = "dba_synth";
 
 describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () => {
   let conn: ByoPostgresConnection;
+  // The test's own server settings: `ALTER SYSTEM` can't run in the
+  // transaction nlqdb's connection gives each statement.
+  let admin: ReturnType<typeof postgres>;
 
   beforeAll(async () => {
+    admin = postgres(url as string, { max: 1, onnotice: () => {} });
     const seed = postgres(url as string, { max: 1, onnotice: () => {} });
     await seed.unsafe(
       readFileSync(new URL("./fixtures/dba-synthetic-seed.sql", import.meta.url), "utf8"),
@@ -47,6 +51,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
 
   afterAll(async () => {
     await conn?.close();
+    await admin?.end();
   });
 
   it("proposes exactly the unindexed FKs, within KPI A's 5 min, and apply / inverse round-trip", async () => {
@@ -131,7 +136,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     window.find((w) => w.query === sql) as FingerprintWindow;
 
   it("proposes an index for each hot seq-scanned lookup; applied, verify keeps it on its p95 cut", async () => {
-    await conn.query("SELECT pg_stat_statements_reset()", []);
+    await conn.query("SELECT public.pg_stat_statements_reset()", []);
     const before = await runWorkload();
     const funnel = newTier1Funnel();
     const proposals = await observePostgresWorkload(conn.query, SCHEMA, before, funnel);
@@ -187,7 +192,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
   }, 30_000);
 
   it("auto-reverts an apply whose fingerprint regressed in the verify window", async () => {
-    await conn.query("SELECT pg_stat_statements_reset()", []);
+    await conn.query("SELECT public.pg_stat_statements_reset()", []);
     const proposal = (await observePostgresWorkload(conn.query, SCHEMA, await runWorkload())).find(
       (p) => p.table === "posts" && p.columns[0] === "title",
     );
@@ -225,7 +230,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
   // covers an FK, so it is never proposed, used or not; an index on a table
   // the window didn't touch isn't either — verify could judge nothing.
   it("proposes a drop for each index unused over the window; dropped, verify keeps it; a read regression rebuilds it", async () => {
-    await conn.query("SELECT pg_stat_statements_reset()", []);
+    await conn.query("SELECT public.pg_stat_statements_reset()", []);
     let nextId = 100_000;
     const INSERT = "INSERT INTO dba_synth.deployments (id, tenant_id, region) VALUES ($1, $2, $3)";
     const READ = "SELECT id FROM dba_synth.posts WHERE published_at = $1";
@@ -364,10 +369,10 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     await flush();
     await conn.query(`VACUUM ANALYZE ${JOBS}`, []);
     await flush();
-    await conn.query("ALTER SYSTEM SET autovacuum_naptime = 1", []);
-    await conn.query("SELECT pg_reload_conf()", []);
+    await admin.unsafe("ALTER SYSTEM SET autovacuum_naptime = 1");
+    await admin.unsafe("SELECT pg_reload_conf()");
     try {
-      await conn.query("SELECT pg_stat_statements_reset()", []);
+      await conn.query("SELECT public.pg_stat_statements_reset()", []);
       const before = await window(() => runWindow(45));
       // A full naptime passes: the default trigger still leaves the dead rows.
       await new Promise((r) => setTimeout(r, 2_000));
@@ -417,8 +422,8 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
       expect(r.verdict).toBe("revert");
       expect(await reloptions()).toBe(null);
     } finally {
-      await conn.query("ALTER SYSTEM RESET autovacuum_naptime", []);
-      await conn.query("SELECT pg_reload_conf()", []);
+      await admin.unsafe("ALTER SYSTEM RESET autovacuum_naptime");
+      await admin.unsafe("SELECT pg_reload_conf()");
       await conn.query(`DROP TABLE IF EXISTS ${JOBS}`, []);
     }
   }, 90_000);
@@ -501,7 +506,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     // 2-core runner is the size of the gain, and its p95 would revert on it.
     await conn.query("SET max_parallel_workers_per_gather = 0", []);
     try {
-      await conn.query("SELECT pg_stat_statements_reset()", []);
+      await conn.query("SELECT public.pg_stat_statements_reset()", []);
       const before = await window(() => runWindow(40, 20, 20));
       const proposals = await observeClosedTextColumns(conn.query, SCHEMA, before);
       expect(proposals.map((p) => `${p.table}.${p.column}`)).toEqual(["orders.status"]);

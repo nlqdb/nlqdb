@@ -141,11 +141,13 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     // index of a touched table no query used (playbook kind 1, item 8). Then
     // verify after the window (items 4 and 7): applied through the verb, every
     // applied row is judged by the `dba_verify` job's `verifyDue`.
-    const conn = deps.buildPostgresQuery();
+    // The app's own traffic, on its own connection and path: nlqdb's pins
+    // `pg_catalog` and would not resolve the app's unqualified tables.
+    const app = postgres(target, { max: 1, prepare: false, fetch_types: false });
     const HOT = ["SELECT id FROM posts WHERE title = $1", "SELECT id FROM users WHERE email = $1"];
     const run = async (n: number, which: 0 | 1) => {
       for (let i = 0; i < n; i++) {
-        await conn.query(HOT[which] as string, [
+        await app.unsafe(HOT[which] as string, [
           which === 0 ? `post ${1 + ((i * 37) % 20000)}` : `u${1 + ((i * 7) % 2000)}@example.com`,
         ]);
       }
@@ -154,7 +156,7 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     const deploy = async (n: number) => {
       for (let i = 0; i < n; i++) {
         const tenant = 1 + (i % 100);
-        await conn.query("INSERT INTO deployments (id, tenant_id, region) VALUES ($1, $2, $3)", [
+        await app.unsafe("INSERT INTO deployments (id, tenant_id, region) VALUES ($1, $2, $3)", [
           nextDeployment++,
           tenant,
           `r${tenant % 4}`,
@@ -162,7 +164,7 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
       }
     };
     // `idx_scan` reaches the view on the backend's next stats flush.
-    const flush = () => conn.query("SELECT pg_stat_force_next_flush()", []);
+    const flush = () => app.unsafe("SELECT pg_stat_force_next_flush()", []);
     const t0 = 1_000_000_000;
     expect(await observeDue(deps, t0)).toEqual([{ dbId: result.dbId, proposalIds: [] }]);
     await run(300, 0);
@@ -212,10 +214,10 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     // the posts drops revert on that read too, and the deployments one is
     // kept on its writes.
     for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
-      await conn.query(`SET ${knob} = 0`, []);
+      await app.unsafe(`SET ${knob} = 0`, []);
     }
     await run(30, 0);
-    await conn.query("RESET ALL", []);
+    await app.unsafe("RESET ALL", []);
     await run(300, 1);
     await deploy(300);
 
@@ -224,7 +226,7 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     for (let tick = 0; tick < 3; tick++)
       verdicts.push(...(await verifyDue(deps, nowSec + VERIFY_WINDOW_SEC)));
     const verifyMs = (performance.now() - verifyAt) / verdicts.length;
-    await conn.close();
+    await app.end();
     const byId = new Map(verdicts.map((v) => [v.id, v.verification]));
     expect(verdicts).toHaveLength(applied.length + tier1.length);
     for (const p of applied) expect(byId.get(p.id)).toMatchObject({ verdict: "unmeasured" });
@@ -314,11 +316,13 @@ describe.skipIf(!url)("autovacuum tunes through the jobs on a synthetic Postgres
     expect(attached.ok).toBe(true);
     if (!attached.ok) return;
 
-    const conn = deps.buildPostgresQuery();
+    // The app's own traffic, on its own connection and path: nlqdb's pins
+    // `pg_catalog` and would not resolve the app's unqualified tables.
+    const app = postgres(target.href, { max: 1, prepare: false, fetch_types: false });
     const update = (t: string, n: number) =>
       (async () => {
         for (let i = 0; i < n; i++) {
-          await conn.query(`UPDATE ${t} SET attempts = attempts + 1 WHERE id BETWEEN $1 AND $2`, [
+          await app.unsafe(`UPDATE ${t} SET attempts = attempts + 1 WHERE id BETWEEN $1 AND $2`, [
             i * 100 + 1,
             i * 100 + 100,
           ]);
@@ -326,10 +330,10 @@ describe.skipIf(!url)("autovacuum tunes through the jobs on a synthetic Postgres
       })();
     const read = async (t: string, n: number) => {
       for (let i = 0; i < n; i++) {
-        await conn.query(`SELECT count(*) FROM ${t} WHERE id <= $1`, [4500 - (i % 3)]);
+        await app.unsafe(`SELECT count(*) FROM ${t} WHERE id <= $1`, [4500 - (i % 3)]);
       }
     };
-    const flush = () => conn.query("SELECT pg_stat_force_next_flush()", []);
+    const flush = () => app.unsafe("SELECT pg_stat_force_next_flush()", []);
     const stats = async () => {
       const r = (await sql.unsafe(
         "SELECT relname, n_live_tup::float8 AS live, n_dead_tup::float8 AS dead, autovacuum_count::float8 AS runs FROM pg_stat_all_tables WHERE schemaname = 'public' ORDER BY relname",
@@ -395,14 +399,14 @@ describe.skipIf(!url)("autovacuum tunes through the jobs on a synthetic Postgres
       // JIT forced — the injected regression.
       await read("jobs", 100);
       for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
-        await conn.query(`SET ${knob} = 0`, []);
+        await app.unsafe(`SET ${knob} = 0`, []);
       }
       await read("tasks", 30);
-      await conn.query("RESET ALL", []);
+      await app.unsafe("RESET ALL", []);
       await flush();
       const nowSec = Math.floor(Date.now() / 1000);
       const verdicts = await verifyDue(deps, nowSec + VERIFY_WINDOW_SEC);
-      await conn.close();
+      await app.end();
       const byTable = new Map(
         tunes.map((p) => [p.table, verdicts.find((v) => v.id === p.id)?.verification]),
       );

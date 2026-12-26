@@ -1,22 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { type FingerprintWindow, observeUnusedIndexes } from "../src/index.ts";
 import type { PostgresQueryFn } from "../src/postgres.ts";
+import { SESSION_INDEX_DEF_SQL } from "../src/postgres-byo.ts";
 
-// One droppable index on `calls`, unscanned since the snapshot.
-const query: PostgresQueryFn = async () => ({
-  rows: [
-    {
-      oid: "42",
-      index_name: "calls_region_idx",
-      table_name: "calls",
-      scans: 3,
-      index_def: "CREATE INDEX calls_region_idx ON app.calls USING btree (region)",
-      index_bytes: 8192,
-      row_estimate: 1000,
-      table_bytes: 65536,
-      columns: '["region"]',
-    },
-  ],
+const DEF = "CREATE INDEX calls_region_idx ON app.calls USING btree (region)";
+
+// One droppable index on `calls`, unscanned since the snapshot; its definition
+// is read on its own, on the session's path.
+const query: PostgresQueryFn = async (text, params) => ({
+  rows:
+    text === SESSION_INDEX_DEF_SQL
+      ? [{ def: params?.[0] === "42" ? DEF : null }]
+      : [
+          {
+            oid: "42",
+            index_name: "calls_region_idx",
+            table_name: "calls",
+            scans: 3,
+            index_bytes: 8192,
+            row_estimate: 1000,
+            table_bytes: 65536,
+            columns: '["region"]',
+          },
+        ],
 });
 
 const seen = (fingerprint: string, sql: string): FingerprintWindow => ({
@@ -42,6 +48,7 @@ describe("observeUnusedIndexes", () => {
       seen("own", "SELECT s.calls FROM pg_stat_statements s"),
     ]);
     expect(rest).toEqual([]);
+    expect(p?.inverse).toBe(DEF.replace("CREATE INDEX ", "CREATE INDEX CONCURRENTLY "));
     expect(p?.evidence.writes.map((w) => w.fingerprint)).toEqual(["w"]);
     expect(p?.evidence.reads.map((r) => r.fingerprint)).toEqual(["r", "tagged"]);
   });

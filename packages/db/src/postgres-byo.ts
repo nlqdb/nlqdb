@@ -91,6 +91,29 @@ export type ByoPostgresConnection = {
   close: () => Promise<void>;
 };
 
+// Every `query` but the kinds below runs in its own transaction on this
+// path, set first. nlqdb's SQL calls functions, casts and operators
+// unqualified; on the owner's path (`ALTER DATABASE … SET search_path = app,
+// pg_catalog`) or the default one (`"$user"`, a schema named after nlqdb's
+// role) each would resolve to an object an app role planted and run it as
+// nlqdb's. Not `pg_stat_statements`' schema too: it is often `public`, where a
+// planted operator matching the argument types exactly would still win — its
+// view is read by its qualified name (`statementsRelation`). Not a startup
+// parameter: a transaction-mode pooler drops it (PgBouncer, Supavisor), and a
+// session `SET` would outlive the session behind one.
+const PIN_PATH = "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)";
+// An index definition a revert replays, printed on the session's path: a
+// pinned read prints `pg_catalog`'s operators bare, which the bare replay below
+// would resolve on that path to an app's. Fully qualified, it runs nothing else.
+export const SESSION_INDEX_DEF_SQL = "SELECT pg_catalog.pg_get_indexdef($1::pg_catalog.oid) AS def";
+// On the session's own path: an app statement's plan, and the definition above.
+const onSessionPath = (text: string) =>
+  /^\s*EXPLAIN\b/i.test(text) || text === SESSION_INDEX_DEF_SQL;
+// What Postgres refuses inside a transaction block runs bare, on the session's
+// path: every such statement nlqdb sends names its relations schema-qualified,
+// and a drop's revert replays `SESSION_INDEX_DEF_SQL`'s definition.
+const NO_TRANSACTION = /^\s*(?:(?:CREATE|DROP)\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY|VACUUM)\b/i;
+
 function defaultDriver(url: string): ByoSql {
   return postgres(url, {
     ssl: "require",
@@ -123,9 +146,17 @@ export function openByoPostgres(url: string, opts: ByoPostgresOptions = {}): Byo
 
   const query: PostgresQueryFn = async (text, params, signal) => {
     signal?.throwIfAborted();
-    if (!opts.readOnly) return toResult(await sql.unsafe(text, params ?? []));
+    const pinned = !onSessionPath(text);
+    const run = async (tx: { unsafe: ByoSql["unsafe"] }) => {
+      if (pinned) await tx.unsafe(PIN_PATH);
+      return tx.unsafe(text, params ?? []);
+    };
+    if (!opts.readOnly) {
+      const bare = !pinned || NO_TRANSACTION.test(text);
+      return toResult(await (bare ? sql.unsafe(text, params ?? []) : sql.begin(run)));
+    }
     if (text.includes(";")) throw new Error("read-only query refused: `;` could chain a write");
-    return toResult(await sql.begin("read only", (tx) => tx.unsafe(text, params ?? [])));
+    return toResult(await sql.begin("read only", run));
   };
 
   const runBounded = async (

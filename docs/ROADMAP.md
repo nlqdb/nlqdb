@@ -12,7 +12,6 @@ are defined in `GLOBAL-043` item 9.
 
 Agent-found defects on kept surfaces. Number: the scorecard row each names.
 
-- [ ] Pin `search_path` when `openByoPostgres` opens the connection (`pg_catalog` plus `pg_stat_statements`' schema): under `ALTER DATABASE … SET search_path = app, pg_catalog` the older observers' and apply's SQL (`SNAPSHOT_SQL`, `TABLE_CHECK_SQL`, …) resolve 59 unqualified functions, casts and relations — and every operator, `CANDIDATES_SQL`'s too — to an object the app role planted, run as nlqdb's. The default path reaches one too: `"$user"` lets a schema the app names after nlqdb's role shadow `pg_stat_statements`, forging the window. Number: unqualified names resolvable from the app schema under a reordered path 59 → 0.
 - [ ] Run no app function while observing or applying: Tier 1's `EXPLAIN (GENERIC_PLAN)` of a window statement folds an immutable app function with no parameter (`WHERE x = app.g()`) as nlqdb's role, and the retype apply (run 364) rewrites the table, rebuilding every index's expression and predicate on each row as the applying role. Number: paths that run app code as nlqdb's role 2 → 0.
 
 ## 1b — Real-traffic proof

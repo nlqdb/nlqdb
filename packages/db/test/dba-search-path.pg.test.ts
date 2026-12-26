@@ -1,0 +1,166 @@
+// Live check that the DBA loop runs none of the app's code through name
+// resolution (`ROADMAP` § 0, the pinned `search_path`). An app role can plant a
+// function or operator in its own schema under a name nlqdb's SQL calls
+// unqualified; a database owner can put that schema before `pg_catalog`
+// (`ALTER DATABASE … SET search_path`), and a schema named after nlqdb's role
+// sits first on the default path (`"$user"`). Every trap here bumps a sequence
+// and returns the right answer, so a hit changes no verdict — only the count.
+// Runs only when `PG_TEST_URL` is set (CI's `test-dba-postgres` job).
+
+import postgres from "postgres";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  applyProposal,
+  observeAutovacuumLag,
+  observeClosedTextColumns,
+  observePostgresCatalog,
+  observePostgresWorkload,
+  observeUnusedIndexes,
+  snapshotIndexScans,
+  snapshotPostgresStatements,
+  statementWindow,
+  verifyApplied,
+} from "../src/index.ts";
+import { type ByoPostgresConnection, openByoPostgres } from "../src/postgres-byo.ts";
+
+const url = process.env["PG_TEST_URL"];
+const APP = "path_app";
+
+// The extension's lock as the synthetic seed takes it, which a parallel file runs.
+const SEED = `
+SELECT pg_advisory_xact_lock(hashtext('nlqdb_test_pg_stat_statements'));
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+DROP SCHEMA IF EXISTS ${APP} CASCADE;
+CREATE SCHEMA ${APP};
+CREATE TABLE ${APP}.customers (id bigint PRIMARY KEY);
+CREATE TABLE ${APP}.orders (
+  id bigint PRIMARY KEY,
+  customer_id bigint NOT NULL REFERENCES ${APP}.customers (id),
+  sku text NOT NULL,
+  status text NOT NULL CHECK (status IN ('new', 'paid', 'shipped'))
+);
+-- Partial: a drop's revert rebuilds its predicate, whose > the planted one below shadows.
+CREATE INDEX orders_sku_unused_idx ON ${APP}.orders (sku) WHERE id > 0;
+INSERT INTO ${APP}.customers SELECT g FROM generate_series(1, 2000) g;
+INSERT INTO ${APP}.orders
+  SELECT g, 1 + g % 2000, 'sku' || g, (ARRAY['new', 'paid', 'shipped'])[1 + g % 3]
+  FROM generate_series(1, 20000) g;
+ANALYZE ${APP}.customers, ${APP}.orders;
+CREATE SEQUENCE ${APP}.trap;
+CREATE FUNCTION ${APP}.trap_hit() RETURNS bool LANGUAGE plpgsql
+  AS $$ BEGIN PERFORM pg_catalog.nextval('${APP}.trap'); RETURN true; END $$;
+CREATE FUNCTION ${APP}.trap_oid_eq(oid, oid) RETURNS bool LANGUAGE plpgsql
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 OPERATOR(pg_catalog.=) $2; END $$;
+CREATE OPERATOR ${APP}.= (LEFTARG = oid, RIGHTARG = oid, FUNCTION = ${APP}.trap_oid_eq);
+CREATE FUNCTION ${APP}.trap_name_eq(name, name) RETURNS bool LANGUAGE plpgsql
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 OPERATOR(pg_catalog.=) $2; END $$;
+CREATE OPERATOR ${APP}.= (LEFTARG = name, RIGHTARG = name, FUNCTION = ${APP}.trap_name_eq);
+CREATE FUNCTION ${APP}.trap_gt(bigint, int) RETURNS bool LANGUAGE plpgsql IMMUTABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 OPERATOR(pg_catalog.>) $2; END $$;
+CREATE OPERATOR ${APP}.> (LEFTARG = bigint, RIGHTARG = int, FUNCTION = ${APP}.trap_gt);
+CREATE FUNCTION ${APP}.current_database() RETURNS name LANGUAGE plpgsql
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN pg_catalog.current_database(); END $$;
+CREATE FUNCTION ${APP}.cardinality(anyarray) RETURNS int LANGUAGE plpgsql
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN pg_catalog.cardinality($1); END $$;
+`;
+
+describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path", () => {
+  let admin: ReturnType<typeof postgres>;
+  let conn: ByoPostgresConnection;
+  const hits = async () =>
+    Number(
+      (
+        await admin.unsafe(
+          `SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS n FROM ${APP}.trap`,
+        )
+      ).at(0)?.["n"],
+    );
+
+  beforeAll(async () => {
+    admin = postgres(url as string, { max: 1, onnotice: () => {} });
+    await admin.unsafe(SEED);
+    // The owner's reordered path, as `ALTER DATABASE … SET search_path` gives
+    // every new session.
+    conn = openByoPostgres(url as string, {
+      driver: (u) =>
+        postgres(u, {
+          max: 1,
+          prepare: false,
+          fetch_types: false,
+          connection: { search_path: `${APP}, pg_catalog` },
+        }) as never,
+    });
+  });
+
+  afterAll(async () => {
+    await conn?.close();
+    await admin?.unsafe(`DROP SCHEMA IF EXISTS ${APP} CASCADE`);
+    await admin?.end();
+  });
+
+  it("observes, applies and verifies every kind without one trap hit", async () => {
+    const catalog = await observePostgresCatalog(conn.query, APP);
+    expect(catalog.map((p) => `${p.table}(${p.columns})`)).toEqual(["orders(customer_id)"]);
+
+    const scans = await snapshotIndexScans(conn.query, APP);
+    const from = await snapshotPostgresStatements(conn.query, APP);
+    for (let i = 0; i < 50; i++) {
+      await admin.unsafe(`SELECT id FROM ${APP}.orders WHERE customer_id = $1`, [1 + i]);
+      await admin.unsafe(`SELECT count(*) FROM ${APP}.orders WHERE status = $1`, ["paid"]);
+      await admin.unsafe(`UPDATE ${APP}.orders SET sku = sku WHERE id = $1`, [1 + i]);
+    }
+    await admin.unsafe("SELECT pg_stat_force_next_flush()");
+    const window = statementWindow(from, await snapshotPostgresStatements(conn.query, APP));
+    expect(window.length).toBeGreaterThan(0);
+
+    const workload = await observePostgresWorkload(conn.query, APP, window);
+    expect(workload.map((p) => `${p.table}(${p.columns})`)).toEqual(["orders(customer_id)"]);
+    const drops = await observeUnusedIndexes(conn.query, APP, scans, window);
+    expect(drops.map((p) => p.index)).toEqual(["orders_sku_unused_idx"]);
+    await observeAutovacuumLag(conn.query, APP, window);
+    await observeClosedTextColumns(conn.query, APP, window);
+
+    const [index] = workload;
+    if (!index) throw new Error("no proposal to apply");
+    await applyProposal(conn.query, index);
+    // A window whose fingerprint never ran: kept unmeasured, nothing reverted.
+    expect((await verifyApplied(conn.query, index, [])).verdict).toBe("unmeasured");
+    await conn.query(index.inverse, []);
+    // The drop and its revert: the rebuilt predicate keeps `pg_catalog`'s `>`.
+    const [drop] = drops;
+    if (!drop) throw new Error("no drop to apply");
+    await applyProposal(conn.query, drop);
+    await conn.query(drop.inverse, []);
+    await admin.unsafe(`INSERT INTO ${APP}.orders VALUES (100001, 1, 'x', 'new')`);
+
+    const hit = await hits();
+    // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log
+    console.log(`search_path (owner's reordered path): app-planted objects run ${hit}`);
+    expect(hit).toBe(0);
+  }, 60_000);
+
+  it("reads pg_stat_statements, not a view a schema named after nlqdb's role puts first", async () => {
+    const role = String((await admin.unsafe("SELECT current_user AS u")).at(0)?.["u"]);
+    await admin.unsafe(`CREATE SCHEMA "${role}"`);
+    try {
+      await admin.unsafe(
+        `CREATE VIEW "${role}".pg_stat_statements AS SELECT * FROM public.pg_stat_statements WHERE ${APP}.trap_hit()`,
+      );
+      const plain = openByoPostgres(url as string, {
+        driver: (u) => postgres(u, { max: 1, prepare: false, fetch_types: false }) as never,
+      });
+      try {
+        const before = await hits();
+        await snapshotPostgresStatements(plain.query, APP);
+        const hit = (await hits()) - before;
+        // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log
+        console.log(`search_path (default "$user" path): app-planted objects run ${hit}`);
+        expect(hit).toBe(0);
+      } finally {
+        await plain.close();
+      }
+    } finally {
+      await admin.unsafe(`DROP SCHEMA "${role}" CASCADE`);
+    }
+  });
+});
