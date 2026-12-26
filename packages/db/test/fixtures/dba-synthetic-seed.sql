@@ -64,4 +64,7 @@ INSERT INTO tenants_regions SELECT g, 'r' || (g % 4) FROM generate_series(1, 100
 INSERT INTO memberships SELECT 1 + g % 2000, 1 + g % 100, 'r' || ((1 + g % 100) % 4) FROM generate_series(1, 100) g;
 INSERT INTO deployments SELECT g, 1 + g % 100, 'r' || ((1 + g % 100) % 4) FROM generate_series(1, 1000) g;
 INSERT INTO events SELECT 1 + g % 2000, DATE '2026-01-01' + g % 365 FROM generate_series(1, 20000) g;
-ANALYZE;
+-- Its own tables only (`events` takes its partition along): a bare ANALYZE in
+-- this one-transaction script would lock every table in the database until
+-- it ends, and deadlock with a parallel test file dropping its own schema.
+ANALYZE users, posts, comments, tenants_regions, memberships, deployments, events;
