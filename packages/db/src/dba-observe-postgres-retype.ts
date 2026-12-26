@@ -16,9 +16,10 @@
 // - Postgres prepares every statement of the window that names the table
 //   against an enum of the set (`judgeEnumRetype`): an enum compared with
 //   text, matched with it in a CASE, a set operation or a subquery's caller,
-//   passed to a text function, or compared with a literal outside the set
-//   fails there (`pg_stat_statements` stores literals as parameters, so in a
-//   real window that value arrives as the parameter case below). A PL/pgSQL
+//   passed to a text function fails there. A text holding a string literal
+//   is refused unsent: `pg_stat_statements` stores literals as parameters, so
+//   a real window holds none, and a value outside the set arrives as the
+//   parameter case below. A PL/pgSQL
 //   body is neither a statement of the window nor a dependency Postgres
 //   records, so one that treats it as text goes unseen;
 // - its label is at least `MIN_AVG_WIDTH` bytes on average (`pg_stats`), so
@@ -278,6 +279,36 @@ function twinOf(sql: string, schema: string, table: string): string {
   return sql.replace(new RegExp(`${spell(schema)}\\s*\\.\\s*(${spell(table)})`, "g"), "pg_temp.$1");
 }
 
+// Whether a text holds a string literal outside its comments and quoted
+// names. `PREPARE` runs a literal's type input as it parses, and the input of
+// an array or row of a domain runs the domain's CHECK: app code, as this role.
+// A real window holds none (`pg_stat_statements` stores each as `$n`), so a
+// text that does is refused unsent. A `$` before anything but a digit counts:
+// it opens a dollar quote, or is a rare name the safe side refuses.
+function carriesLiteral(sql: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < sql.length; i++) {
+    const two = sql.slice(i, i + 2);
+    if (two === "/*") {
+      depth++;
+      i++;
+    } else if (depth > 0) {
+      if (two === "*/") {
+        depth--;
+        i++;
+      }
+    } else if (two === "--") {
+      while (i < sql.length && sql[i] !== "\n" && sql[i] !== "\r") i++;
+    } else if (sql[i] === '"') {
+      i = sql.indexOf('"', i + 1);
+      if (i < 0) return true;
+    } else if (sql[i] === "'" || (sql[i] === "$" && !/\d/.test(sql[i + 1] ?? ""))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -308,6 +339,10 @@ export async function judgeEnumRetype(
   const chained = statements.find((s) => /;\s*\S/.test(s.twin));
   if (chained) {
     return { safe: false, fingerprint: chained.fingerprint, error: "more than one statement" };
+  }
+  const literal = statements.find((s) => carriesLiteral(s.twin));
+  if (literal) {
+    return { safe: false, fingerprint: literal.fingerprint, error: "a string literal" };
   }
   try {
     await query(judgeBlock(JSON.stringify({ ...target, statements })), []);

@@ -75,7 +75,7 @@ describe("judgeEnumRetype", () => {
     const { sent, query } = judge(new Error(`${ENUM_JUDGE} {"safe":true,"judged":2}`));
     const window = [
       seen("1", 'SELECT status FROM "app"."orders" WHERE status = $1'),
-      seen("2", "UPDATE orders SET status = $1 WHERE note = 'x$y$z'"),
+      seen("2", "UPDATE orders SET status = $1 WHERE \"x$y$z\" = $2 /* it's $$ */ -- '"),
       seen("3", "SELECT 1 FROM users"),
       seen("4", "VACUUM ANALYZE app.orders"),
       seen("5", "CREATE INDEX ON app.orders (id)"),
@@ -107,6 +107,24 @@ describe("judgeEnumRetype", () => {
       error: "more than one statement",
     });
     expect(sent).toHaveLength(0);
+  });
+
+  it("refuses a text holding a string literal unsent, since PREPARE runs a type's input on it", async () => {
+    for (const q of [
+      "SELECT status FROM orders WHERE tags = '{x}'",
+      "SELECT status FROM orders WHERE tags = $$x$$",
+      "SELECT status FROM orders WHERE \"a/*b\" = 'x' -- */",
+      "SELECT status FROM orders /* /* */ */ 'x'",
+      "SELECT status FROM orders WHERE note = E'x'",
+    ]) {
+      const { sent, query } = judge(new Error(`${ENUM_JUDGE} {"safe":true,"judged":1}`));
+      expect(await judgeEnumRetype(query, target, [seen("1", q)])).toEqual({
+        safe: false,
+        fingerprint: "1",
+        error: "a string literal",
+      });
+      expect(sent).toHaveLength(0);
+    }
   });
 
   it("returns Postgres's refusal, and fails closed on any other error", async () => {

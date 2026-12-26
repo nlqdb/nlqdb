@@ -1,7 +1,8 @@
 // Window statements on `app.tickets`, whose `status` text column a CHECK
 // closes to `LABELS`, for the enum-retype judge. The truth for each is
 // Postgres's own: whether it still prepares once the column is that enum
-// (and returns no array of it). The schema is `SCHEMA_SQL`.
+// (and returns no array of it). The schema is `SCHEMA_SQL`. The judge refuses
+// a statement holding a string literal unsent; each one here also breaks.
 
 export const LABELS = ["cancelled", "pending", "shipped"];
 
@@ -89,7 +90,7 @@ export const CORPUS: string[] = [
   "SELECT /* /* */ ' */ upper(status) /* /* */ ' */ FROM tickets",
   "SELECT $$'$$, upper(status), $$'$$ FROM tickets",
   `SELECT "my status" FROM tickets WHERE status = $1 /* it's /* nested */ ok */`,
-  "INSERT INTO tickets (id, status) VALUES ($1, DEFAULT), ($2, NULL), ($3, 'shipped')",
+  "INSERT INTO tickets (id, status) VALUES ($1, DEFAULT), ($2, NULL), ($3, $4)",
   "INSERT INTO tickets (id) VALUES ($1)",
   "INSERT INTO tickets (id, note) VALUES ($1, lower($2))",
   'SELECT "app"."tickets"."id", "app"."tickets"."status" FROM "app"."tickets" WHERE ("app"."tickets"."status" = $1) LIMIT $2 OFFSET $3',
@@ -106,7 +107,7 @@ export const CORPUS: string[] = [
   "SELECT coalesce(status, $1) FROM tickets",
   "UPDATE tickets SET status = DEFAULT WHERE id = $1",
   "SELECT DISTINCT status FROM tickets ORDER BY 1",
-  "SELECT jsonb_build_object('status', status) FROM tickets",
+  "SELECT jsonb_build_object($1::text, status) FROM tickets",
   // An array of the enum (a driver parses it as one string), a value outside
   // the set, a whole-row comparison, a text array.
   "SELECT array_agg(status) FROM tickets",

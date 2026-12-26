@@ -195,6 +195,35 @@ describe.skipIf(!url)("the enum-retype judge on a real Postgres", () => {
     }
   });
 
+  it("runs no domain CHECK an app role planted that a literal's type input would run at PREPARE", async () => {
+    await sql.unsafe(`CREATE SEQUENCE app.planted;
+      CREATE FUNCTION app.planted_check(text) RETURNS bool LANGUAGE plpgsql
+        AS $$ BEGIN PERFORM pg_catalog.nextval('app.planted'); RETURN true; END $$;
+      CREATE DOMAIN app.planted_d AS text CHECK (app.planted_check(VALUE))`);
+    const q = "SELECT status FROM app.tickets WHERE '{x}'::app.planted_d[] IS NOT NULL";
+    try {
+      // Sent, array_in would run the domain's CHECK as it parses the literal.
+      await sql.begin(async (tx) => {
+        await tx.unsafe(`PREPARE planted AS ${q}`);
+        await tx.unsafe("DEALLOCATE planted");
+      });
+      const [sent] = await sql.unsafe("SELECT is_called FROM app.planted");
+      expect(sent?.["is_called"]).toBe(true);
+      await sql.unsafe("SELECT pg_catalog.setval('app.planted', 1, false)");
+      expect(await judgeEnumRetype(conn.query, target, [seen("a", q)])).toEqual({
+        safe: false,
+        fingerprint: "a",
+        error: "a string literal",
+      });
+      const [r] = await sql.unsafe("SELECT is_called FROM app.planted");
+      expect(r?.["is_called"]).toBe(false);
+    } finally {
+      await sql.unsafe(
+        "DROP DOMAIN app.planted_d; DROP FUNCTION app.planted_check; DROP SEQUENCE app.planted",
+      );
+    }
+  });
+
   it("fails closed on a read-only connection", async () => {
     const ro = openByoPostgres(url as string, {
       readOnly: true,
