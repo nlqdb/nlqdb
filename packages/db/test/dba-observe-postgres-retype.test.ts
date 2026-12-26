@@ -95,6 +95,20 @@ describe("judgeEnumRetype", () => {
     ]);
   });
 
+  it("refuses a text chaining a second statement unsent, since EXECUTE would run it", async () => {
+    const { sent, query } = judge(new Error(`${ENUM_JUDGE} {"safe":true,"judged":1}`));
+    const window = [
+      seen("1", "SELECT status FROM orders;"),
+      seen("2", "SELECT status FROM orders; DROP TABLE orders"),
+    ];
+    expect(await judgeEnumRetype(query, target, window)).toEqual({
+      safe: false,
+      fingerprint: "2",
+      error: "more than one statement",
+    });
+    expect(sent).toHaveLength(0);
+  });
+
   it("returns Postgres's refusal, and fails closed on any other error", async () => {
     const refused = `${ENUM_JUDGE} {"safe":false,"fingerprint":"1","error":"42883 operator does not exist"}`;
     expect(await judgeEnumRetype(judge(new Error(refused)).query, target, [])).toEqual({

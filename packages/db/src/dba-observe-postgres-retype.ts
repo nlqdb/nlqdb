@@ -138,7 +138,8 @@ export type EnumJudgement =
 
 // The judge's one statement. Its input is a JSON payload in a dollar quote
 // whose tag the payload can't hold, so nothing in a statement's text is read
-// as anything but data until `PREPARE` reads it.
+// as anything but data until `PREPARE` reads it — one statement each, as
+// `judgeEnumRetype` checks before sending.
 function judgeBlock(payload: string): string {
   let tag = "";
   do tag = `nlqdb_${Math.random().toString(36).slice(2, 10)}`;
@@ -258,6 +259,13 @@ export async function judgeEnumRetype(
       fingerprint: w.fingerprint,
       twin: twinOf(w.query, target.schema, target.table),
     }));
+  // `EXECUTE` runs every statement in its string, so a text carrying a second
+  // one after a `;` would run it, not prepare it: refused unsent. A `;` inside
+  // a quote or comment refuses too — the safe side.
+  const chained = statements.find((s) => /;\s*\S/.test(s.twin));
+  if (chained) {
+    return { safe: false, fingerprint: chained.fingerprint, error: "more than one statement" };
+  }
   try {
     await query(judgeBlock(JSON.stringify({ ...target, statements })), []);
   } catch (err) {
