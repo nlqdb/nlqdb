@@ -146,6 +146,37 @@ describe.skipIf(!url)("the enum-retype judge on a real Postgres", () => {
     }
   });
 
+  it("runs no domain CHECK an app role planted, on a session path that puts its schema before pg_catalog", async () => {
+    await sql.unsafe(`CREATE SEQUENCE app.planted;
+      CREATE FUNCTION app.planted_check(pg_catalog.text) RETURNS bool LANGUAGE plpgsql
+        AS $$ BEGIN PERFORM pg_catalog.nextval('app.planted'); RETURN true; END $$;
+      CREATE DOMAIN app.text AS pg_catalog.text CHECK (app.planted_check(VALUE));
+      CREATE DOMAIN app.oid AS pg_catalog.oid CHECK (app.planted_check(VALUE::pg_catalog.text))`);
+    const reordered = openByoPostgres(url as string, {
+      driver: (u) =>
+        postgres(u, {
+          max: 1,
+          prepare: false,
+          fetch_types: false,
+          connection: { search_path: "app, pg_catalog" },
+        }) as never,
+    });
+    try {
+      const window = [seen("a", "SELECT status FROM tickets WHERE status = $1")];
+      expect(await judgeEnumRetype(reordered.query, target, window)).toEqual({
+        safe: true,
+        judged: 1,
+      });
+      const [r] = await sql.unsafe("SELECT is_called FROM app.planted");
+      expect(r?.["is_called"]).toBe(false);
+    } finally {
+      await reordered.close();
+      await sql.unsafe(
+        "DROP DOMAIN app.text, app.oid; DROP FUNCTION app.planted_check; DROP SEQUENCE app.planted",
+      );
+    }
+  });
+
   it("fails closed on a read-only connection", async () => {
     const ro = openByoPostgres(url as string, {
       readOnly: true,

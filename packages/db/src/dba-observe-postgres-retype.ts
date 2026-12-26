@@ -51,8 +51,10 @@ export const MAX_TABLE_BYTES = 256 * 1024 * 1024;
 const MAX_LABEL_BYTES = 63;
 
 // Every operator in it has an exact `pg_catalog` match (`::oid` on the `reg*`
-// literals) and every function is qualified, so none resolves to one an app
-// role created on the session's `search_path`.
+// literals) and every function and cast is qualified, so on Postgres's default
+// path (`pg_catalog` searched first) none resolves to one an app role created.
+// A path that names `pg_catalog` after the app's schema lets an exact operator
+// there win; only a path pinned for the connection closes that.
 const CANDIDATES_SQL = `
 SELECT c.relname AS table_name,
        a.attname AS column_name,
@@ -61,9 +63,9 @@ SELECT c.relname AS table_name,
        k.conname AS check_name,
        pg_catalog.pg_get_constraintdef(k.oid) AS check_def,
        pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_expr,
-       s.avg_width::float8 AS avg_width,
-       GREATEST(c.reltuples, 0)::float8 AS row_estimate,
-       pg_catalog.pg_total_relation_size(c.oid)::float8 AS table_bytes
+       s.avg_width::pg_catalog.float8 AS avg_width,
+       GREATEST(c.reltuples, 0)::pg_catalog.float8 AS row_estimate,
+       pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.float8 AS table_bytes
 FROM pg_catalog.pg_constraint k
 JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -74,16 +76,16 @@ JOIN pg_catalog.pg_stats s
 LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
 WHERE n.nspname = $1 AND k.contype = 'c' AND k.convalidated AND pg_catalog.cardinality(k.conkey) = 1
   AND c.relkind = 'r' AND NOT c.relispartition AND NOT c.relhassubclass
-  AND t.typname IN ('text', 'varchar') AND t.typnamespace = 'pg_catalog'::regnamespace::oid
+  AND t.typname IN ('text', 'varchar') AND t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid
   AND a.attcollation = t.typcollation AND a.attgenerated = '' AND NOT a.attisdropped
   AND s.avg_width >= $2 AND pg_catalog.pg_total_relation_size(c.oid) <= $3
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_depend dep
-    WHERE dep.refclassid = 'pg_catalog.pg_class'::regclass::oid
+    WHERE dep.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid
       AND dep.refobjid = c.oid AND dep.refobjsubid = a.attnum
-      AND NOT (dep.classid = 'pg_catalog.pg_constraint'::regclass::oid AND dep.objid = k.oid)
-      AND NOT (dep.classid = 'pg_catalog.pg_attrdef'::regclass::oid AND dep.objid IS NOT DISTINCT FROM d.oid)
-      AND NOT (dep.classid = 'pg_catalog.pg_class'::regclass::oid AND EXISTS (
+      AND NOT (dep.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass::pg_catalog.oid AND dep.objid = k.oid)
+      AND NOT (dep.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass::pg_catalog.oid AND dep.objid IS NOT DISTINCT FROM d.oid)
+      AND NOT (dep.classid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid AND EXISTS (
         SELECT 1 FROM pg_catalog.pg_index i
         JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
         JOIN pg_catalog.pg_am am ON am.oid = ic.relam
@@ -93,7 +95,7 @@ WHERE n.nspname = $1 AND k.contype = 'c' AND k.convalidated AND pg_catalog.cardi
             SELECT 1 FROM pg_catalog.generate_series(0, i.indnkeyatts - 1) key
             JOIN pg_catalog.pg_opclass o ON o.oid = i.indclass[key]
             WHERE i.indkey[key] = a.attnum
-              AND (NOT (o.opcdefault AND o.opcintype = 'pg_catalog.text'::regtype::oid)
+              AND (NOT (o.opcdefault AND o.opcintype = 'pg_catalog.text'::pg_catalog.regtype::pg_catalog.oid)
                    OR i.indcollation[key] <> a.attcollation))))
   )
 ORDER BY c.relname, a.attname`;
@@ -101,7 +103,7 @@ ORDER BY c.relname, a.attname`;
 // The column's labels in the column's collation order — the database's, as
 // the query checked — so the enum sorts as the text did.
 const COLLATED_SQL =
-  "SELECT l FROM pg_catalog.json_array_elements_text($1::text::json) l ORDER BY l";
+  "SELECT l FROM pg_catalog.json_array_elements_text($1::pg_catalog.text::pg_catalog.json) l ORDER BY l";
 
 // `pg_get_constraintdef` of `IN ('a', 'b')` on a text column, and on a
 // varchar one (compared as text); group 1 the column, 2 the label list.
@@ -152,7 +154,11 @@ export type EnumJudgement =
 // calls with no exact `pg_catalog` match (`oid = regtype`, `json ->>
 // unknown`) would otherwise resolve to one an app role can create in the
 // schema or `public`, run as this role and outlive the rollback (a
-// `nextval`). Only `PREPARE`, which runs nothing, sees the app's path.
+// `nextval`). Only `PREPARE`, which runs nothing, sees the app's path. The
+// declared types are qualified: they resolve when the block compiles, on the
+// session's path, which a database owner can set to put its schema before
+// `pg_catalog` — a domain named `text` there would run its CHECK on each
+// assignment.
 function judgeBlock(payload: string): string {
   let n = 0;
   while (payload.includes(`$nlqdb_${n}`)) n++;
@@ -160,19 +166,19 @@ function judgeBlock(payload: string): string {
   return `DO $${tag}_do$
 DECLARE
   p pg_catalog.json;
-  sch text;
-  tbl text;
-  col text;
-  rel oid;
-  app_path text;
-  prep text;
-  enum_array oid;
-  cols text;
-  on_real text;
-  s record;
-  reached boolean;
-  arrays boolean;
-  judged int := 0;
+  sch pg_catalog.text;
+  tbl pg_catalog.text;
+  col pg_catalog.text;
+  rel pg_catalog.oid;
+  app_path pg_catalog.text;
+  prep pg_catalog.text;
+  enum_array pg_catalog.oid;
+  cols pg_catalog.text;
+  on_real pg_catalog.text;
+  s pg_catalog.record;
+  reached pg_catalog.bool;
+  arrays pg_catalog.bool;
+  judged pg_catalog.int4 := 0;
 BEGIN
   PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
   PERFORM pg_catalog.set_config('lock_timeout', '2s', true);
