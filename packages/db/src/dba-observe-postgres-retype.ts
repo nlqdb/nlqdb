@@ -17,8 +17,10 @@
 //   against an enum of the set (`judgeEnumRetype`): an enum compared with
 //   text, matched with it in a CASE, a set operation or a subquery's caller,
 //   passed to a text function, or compared with a literal outside the set
-//   fails there. A PL/pgSQL body is neither a statement of the window nor a
-//   dependency Postgres records, so one that treats it as text goes unseen;
+//   fails there (`pg_stat_statements` stores literals as parameters, so in a
+//   real window that value arrives as the parameter case below). A PL/pgSQL
+//   body is neither a statement of the window nor a dependency Postgres
+//   records, so one that treats it as text goes unseen;
 // - its label is at least `MIN_AVG_WIDTH` bytes on average (`pg_stats`), so
 //   the 4-byte enum saves something; and its table is at most
 //   `MAX_TABLE_BYTES`, since the retype rewrites it under an ACCESS EXCLUSIVE
@@ -48,6 +50,9 @@ export const MAX_TABLE_BYTES = 256 * 1024 * 1024;
 // `NAMEDATALEN - 1`: Postgres's limit on an enum label.
 const MAX_LABEL_BYTES = 63;
 
+// Every operator in it has an exact `pg_catalog` match (`::oid` on the `reg*`
+// literals) and every function is qualified, so none resolves to one an app
+// role created on the session's `search_path`.
 const CANDIDATES_SQL = `
 SELECT c.relname AS table_name,
        a.attname AS column_name,
@@ -67,28 +72,28 @@ JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
 JOIN pg_catalog.pg_stats s
   ON s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname AND NOT s.inherited
 LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
-WHERE n.nspname = $1 AND k.contype = 'c' AND k.convalidated AND cardinality(k.conkey) = 1
+WHERE n.nspname = $1 AND k.contype = 'c' AND k.convalidated AND pg_catalog.cardinality(k.conkey) = 1
   AND c.relkind = 'r' AND NOT c.relispartition AND NOT c.relhassubclass
-  AND t.typname IN ('text', 'varchar') AND t.typnamespace = 'pg_catalog'::regnamespace
+  AND t.typname IN ('text', 'varchar') AND t.typnamespace = 'pg_catalog'::regnamespace::oid
   AND a.attcollation = t.typcollation AND a.attgenerated = '' AND NOT a.attisdropped
   AND s.avg_width >= $2 AND pg_catalog.pg_total_relation_size(c.oid) <= $3
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_depend dep
-    WHERE dep.refclassid = 'pg_catalog.pg_class'::regclass
+    WHERE dep.refclassid = 'pg_catalog.pg_class'::regclass::oid
       AND dep.refobjid = c.oid AND dep.refobjsubid = a.attnum
-      AND NOT (dep.classid = 'pg_catalog.pg_constraint'::regclass AND dep.objid = k.oid)
-      AND NOT (dep.classid = 'pg_catalog.pg_attrdef'::regclass AND dep.objid IS NOT DISTINCT FROM d.oid)
-      AND NOT (dep.classid = 'pg_catalog.pg_class'::regclass AND EXISTS (
+      AND NOT (dep.classid = 'pg_catalog.pg_constraint'::regclass::oid AND dep.objid = k.oid)
+      AND NOT (dep.classid = 'pg_catalog.pg_attrdef'::regclass::oid AND dep.objid IS NOT DISTINCT FROM d.oid)
+      AND NOT (dep.classid = 'pg_catalog.pg_class'::regclass::oid AND EXISTS (
         SELECT 1 FROM pg_catalog.pg_index i
         JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
         JOIN pg_catalog.pg_am am ON am.oid = ic.relam
         WHERE i.indexrelid = dep.objid AND i.indexprs IS NULL AND i.indpred IS NULL
           AND am.amname IN ('btree', 'hash')
           AND NOT EXISTS (
-            SELECT 1 FROM generate_series(0, i.indnkeyatts - 1) key
+            SELECT 1 FROM pg_catalog.generate_series(0, i.indnkeyatts - 1) key
             JOIN pg_catalog.pg_opclass o ON o.oid = i.indclass[key]
             WHERE i.indkey[key] = a.attnum
-              AND (NOT (o.opcdefault AND o.opcintype = 'pg_catalog.text'::regtype)
+              AND (NOT (o.opcdefault AND o.opcintype = 'pg_catalog.text'::regtype::oid)
                    OR i.indcollation[key] <> a.attcollation))))
   )
 ORDER BY c.relname, a.attname`;
@@ -139,29 +144,45 @@ export type EnumJudgement =
 // The judge's one statement. Its input is a JSON payload in a dollar quote
 // whose tag the payload can't hold, so nothing in a statement's text is read
 // as anything but data until `PREPARE` reads it — one statement each, as
-// `judgeEnumRetype` checks before sending.
+// `judgeEnumRetype` checks before sending. The first free tag, not a random
+// one: `pg_stat_statements` keeps the block, so the same window sends the
+// same text and fills one entry, not one per run.
+//
+// Its own code runs on `search_path = pg_catalog, pg_temp`: an operator it
+// calls with no exact `pg_catalog` match (`oid = regtype`, `json ->>
+// unknown`) would otherwise resolve to one an app role can create in the
+// schema or `public`, run as this role and outlive the rollback (a
+// `nextval`). Only `PREPARE`, which runs nothing, sees the app's path.
 function judgeBlock(payload: string): string {
-  let tag = "";
-  do tag = `nlqdb_${Math.random().toString(36).slice(2, 10)}`;
-  while (payload.includes(`$${tag}`));
+  let n = 0;
+  while (payload.includes(`$nlqdb_${n}`)) n++;
+  const tag = `nlqdb_${n}`;
   return `DO $${tag}_do$
 DECLARE
-  p json := $${tag}$${payload}$${tag}$::json;
-  sch text := p->>'schema';
-  tbl text := p->>'table';
-  col text := p->>'column';
-  rel oid := pg_catalog.to_regclass(pg_catalog.format('%I.%I', sch, tbl));
+  p pg_catalog.json;
+  sch text;
+  tbl text;
+  col text;
+  rel oid;
+  app_path text;
+  prep text;
   enum_array oid;
   cols text;
-  def text;
+  on_real text;
   s record;
   reached boolean;
   arrays boolean;
   judged int := 0;
 BEGIN
-  IF rel IS NULL THEN RAISE EXCEPTION 'no table %.%', sch, tbl; END IF;
-  PERFORM pg_catalog.set_config('search_path', pg_catalog.format('%I, public', sch), true);
+  PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
   PERFORM pg_catalog.set_config('lock_timeout', '2s', true);
+  p := $${tag}$${payload}$${tag}$::pg_catalog.json;
+  sch := p->>'schema';
+  tbl := p->>'table';
+  col := p->>'column';
+  rel := pg_catalog.to_regclass(pg_catalog.format('%I.%I', sch, tbl));
+  IF rel IS NULL THEN RAISE EXCEPTION 'no table %.%', sch, tbl; END IF;
+  app_path := pg_catalog.format('%I, public', sch);
   EXECUTE (SELECT pg_catalog.format('CREATE TYPE pg_temp.nlqdb_judge_enum AS ENUM (%s)',
     pg_catalog.string_agg(pg_catalog.quote_literal(e.l), ', ' ORDER BY e.n))
     FROM pg_catalog.json_array_elements_text(p->'labels') WITH ORDINALITY AS e(l, n));
@@ -189,19 +210,22 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format('ALTER TABLE pg_temp.%I ADD CONSTRAINT %I %s', tbl, s.conname, s.def);
   END LOOP;
-  def := ' ON ' || pg_catalog.quote_ident(sch) || '.' || pg_catalog.quote_ident(tbl) || ' USING ';
+  on_real := ' ON ' || pg_catalog.quote_ident(sch) || '.' || pg_catalog.quote_ident(tbl) || ' USING ';
   FOR s IN SELECT pg_catalog.pg_get_indexdef(i.indexrelid) AS def
     FROM pg_catalog.pg_index i
     WHERE i.indrelid = rel AND i.indisunique
       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = i.indexrelid)
   LOOP
-    IF pg_catalog.strpos(s.def, def) = 0 THEN RAISE EXCEPTION 'unread index: %', s.def; END IF;
-    EXECUTE pg_catalog.replace(s.def, def, ' ON pg_temp.' || pg_catalog.quote_ident(tbl) || ' USING ');
+    IF pg_catalog.strpos(s.def, on_real) = 0 THEN RAISE EXCEPTION 'unread index: %', s.def; END IF;
+    EXECUTE pg_catalog.replace(s.def, on_real, ' ON pg_temp.' || pg_catalog.quote_ident(tbl) || ' USING ');
   END LOOP;
   FOR s IN SELECT * FROM pg_catalog.json_to_recordset(p->'statements') AS x(fingerprint text, twin text)
   LOOP
     BEGIN
-      EXECUTE 'PREPARE nlqdb_enum_judge AS ' || s.twin;
+      prep := 'PREPARE nlqdb_enum_judge AS ' || s.twin;
+      PERFORM pg_catalog.set_config('search_path', app_path, true);
+      EXECUTE prep;
+      PERFORM pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true);
       arrays := false;
       IF pg_catalog.current_setting('server_version_num')::int >= 160000 THEN
         EXECUTE 'SELECT $1 = ANY (result_types::oid[]) FROM pg_catalog.pg_prepared_statements WHERE name = ''nlqdb_enum_judge'''

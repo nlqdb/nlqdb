@@ -131,6 +131,21 @@ describe.skipIf(!url)("the enum-retype judge on a real Postgres", () => {
     }
   });
 
+  it("runs no operator an app role planted in the schema, though the app's path reaches it", async () => {
+    await sql.unsafe(`CREATE SEQUENCE app.planted;
+      CREATE FUNCTION app.planted_eq(oid, regtype) RETURNS bool LANGUAGE plpgsql
+        AS $$ BEGIN PERFORM nextval('app.planted'); RETURN $1 = $2::oid; END $$;
+      CREATE OPERATOR app.= (LEFTARG = oid, RIGHTARG = regtype, FUNCTION = app.planted_eq)`);
+    try {
+      const window = [seen("a", "SELECT status FROM tickets WHERE status = $1")];
+      expect(await judgeEnumRetype(conn.query, target, window)).toEqual({ safe: true, judged: 1 });
+      const [r] = await sql.unsafe("SELECT is_called FROM app.planted");
+      expect(r?.["is_called"]).toBe(false);
+    } finally {
+      await sql.unsafe("DROP SEQUENCE app.planted; DROP FUNCTION app.planted_eq CASCADE");
+    }
+  });
+
   it("fails closed on a read-only connection", async () => {
     const ro = openByoPostgres(url as string, {
       readOnly: true,
@@ -157,7 +172,7 @@ describe.skipIf(!url)("the enum-retype judge on a real Postgres", () => {
         `SELECT (SELECT count(*) FROM pg_prepared_statements)::int AS prepared,
                 (SELECT count(*) FROM pg_class c WHERE c.relnamespace = pg_my_temp_schema())::int AS temp_relations,
                 (SELECT count(*) FROM pg_type t WHERE t.typnamespace = pg_my_temp_schema())::int AS temp_types,
-                (SELECT count(*) FROM pg_locks l WHERE l.relation = 'app.tickets'::regclass)::int AS locks`,
+                (SELECT count(*) FROM pg_locks l WHERE l.pid = pg_backend_pid() AND l.relation = 'app.tickets'::regclass)::int AS locks`,
         [],
       )
     ).rows;
