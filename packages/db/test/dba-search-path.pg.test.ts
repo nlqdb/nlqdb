@@ -26,7 +26,9 @@ import { type ByoPostgresConnection, openByoPostgres } from "../src/postgres-byo
 const url = process.env["PG_TEST_URL"];
 const APP = "path_app";
 
+// The extension's lock as the synthetic seed takes it, which a parallel file runs.
 const SEED = `
+SELECT pg_advisory_xact_lock(hashtext('nlqdb_test_pg_stat_statements'));
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 DROP SCHEMA IF EXISTS ${APP} CASCADE;
 CREATE SCHEMA ${APP};
@@ -37,7 +39,8 @@ CREATE TABLE ${APP}.orders (
   sku text NOT NULL,
   status text NOT NULL CHECK (status IN ('new', 'paid', 'shipped'))
 );
-CREATE INDEX orders_sku_unused_idx ON ${APP}.orders (sku);
+-- Partial: a drop's revert rebuilds its predicate, whose > the planted one below shadows.
+CREATE INDEX orders_sku_unused_idx ON ${APP}.orders (sku) WHERE id > 0;
 INSERT INTO ${APP}.customers SELECT g FROM generate_series(1, 2000) g;
 INSERT INTO ${APP}.orders
   SELECT g, 1 + g % 2000, 'sku' || g, (ARRAY['new', 'paid', 'shipped'])[1 + g % 3]
@@ -52,6 +55,9 @@ CREATE OPERATOR ${APP}.= (LEFTARG = oid, RIGHTARG = oid, FUNCTION = ${APP}.trap_
 CREATE FUNCTION ${APP}.trap_name_eq(name, name) RETURNS bool LANGUAGE plpgsql
   AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 OPERATOR(pg_catalog.=) $2; END $$;
 CREATE OPERATOR ${APP}.= (LEFTARG = name, RIGHTARG = name, FUNCTION = ${APP}.trap_name_eq);
+CREATE FUNCTION ${APP}.trap_gt(bigint, int) RETURNS bool LANGUAGE plpgsql IMMUTABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 OPERATOR(pg_catalog.>) $2; END $$;
+CREATE OPERATOR ${APP}.> (LEFTARG = bigint, RIGHTARG = int, FUNCTION = ${APP}.trap_gt);
 CREATE FUNCTION ${APP}.current_database() RETURNS name LANGUAGE plpgsql
   AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN pg_catalog.current_database(); END $$;
 CREATE FUNCTION ${APP}.cardinality(anyarray) RETURNS int LANGUAGE plpgsql
@@ -120,6 +126,12 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
     // A window whose fingerprint never ran: kept unmeasured, nothing reverted.
     expect((await verifyApplied(conn.query, index, [])).verdict).toBe("unmeasured");
     await conn.query(index.inverse, []);
+    // The drop and its revert: the rebuilt predicate keeps `pg_catalog`'s `>`.
+    const [drop] = drops;
+    if (!drop) throw new Error("no drop to apply");
+    await applyProposal(conn.query, drop);
+    await conn.query(drop.inverse, []);
+    await admin.unsafe(`INSERT INTO ${APP}.orders VALUES (100001, 1, 'x', 'new')`);
 
     const hit = await hits();
     // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log

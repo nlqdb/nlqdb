@@ -91,7 +91,7 @@ export type ByoPostgresConnection = {
   close: () => Promise<void>;
 };
 
-// Every `query` but the two kinds below runs in its own transaction on this
+// Every `query` but the kinds below runs in its own transaction on this
 // path, set first. nlqdb's SQL calls functions, casts and operators
 // unqualified; on the owner's path (`ALTER DATABASE … SET search_path = app,
 // pg_catalog`) or the default one (`"$user"`, a schema named after nlqdb's
@@ -102,10 +102,16 @@ export type ByoPostgresConnection = {
 // parameter: a transaction-mode pooler drops it (PgBouncer, Supavisor), and a
 // session `SET` would outlive the session behind one.
 const PIN_PATH = "SELECT pg_catalog.set_config('search_path', 'pg_catalog, pg_temp', true)";
-// An app statement is planned on the app's own path, the session's.
-const APP_STATEMENT = /^\s*EXPLAIN\b/i;
-// What Postgres refuses inside a transaction block runs bare: every such
-// statement nlqdb sends names its objects schema-qualified.
+// An index definition a revert replays, printed on the session's path: a
+// pinned read prints `pg_catalog`'s operators bare, which the bare replay below
+// would resolve on that path to an app's. Fully qualified, it runs nothing else.
+export const SESSION_INDEX_DEF_SQL = "SELECT pg_catalog.pg_get_indexdef($1::pg_catalog.oid) AS def";
+// On the session's own path: an app statement's plan, and the definition above.
+const onSessionPath = (text: string) =>
+  /^\s*EXPLAIN\b/i.test(text) || text === SESSION_INDEX_DEF_SQL;
+// What Postgres refuses inside a transaction block runs bare, on the session's
+// path: every such statement nlqdb sends names its relations schema-qualified,
+// and a drop's revert replays `SESSION_INDEX_DEF_SQL`'s definition.
 const NO_TRANSACTION = /^\s*(?:(?:CREATE|DROP)\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY|VACUUM)\b/i;
 
 function defaultDriver(url: string): ByoSql {
@@ -140,7 +146,7 @@ export function openByoPostgres(url: string, opts: ByoPostgresOptions = {}): Byo
 
   const query: PostgresQueryFn = async (text, params, signal) => {
     signal?.throwIfAborted();
-    const pinned = !APP_STATEMENT.test(text);
+    const pinned = !onSessionPath(text);
     const run = async (tx: { unsafe: ByoSql["unsafe"] }) => {
       if (pinned) await tx.unsafe(PIN_PATH);
       return tx.unsafe(text, params ?? []);

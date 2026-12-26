@@ -9,6 +9,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { openByoPostgres } from "../src/index.ts";
+import { SESSION_INDEX_DEF_SQL } from "../src/postgres-byo.ts";
 import type { Row } from "../src/types.ts";
 
 // Set first in each query()'s transaction (`postgres-byo.ts`).
@@ -81,6 +82,7 @@ describe("openByoPostgres", () => {
     const conn = openByoPostgres("postgres://u:p@byo.example.com/shop", { driver: fake.driver });
     const bare = [
       "EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON) SELECT id FROM posts WHERE title = $1",
+      SESSION_INDEX_DEF_SQL,
       'CREATE INDEX CONCURRENTLY "nlqdb_posts_title" ON "app"."posts" ("title")',
       'DROP INDEX CONCURRENTLY IF EXISTS "app"."nlqdb_posts_title"',
       'VACUUM "app"."orders"',

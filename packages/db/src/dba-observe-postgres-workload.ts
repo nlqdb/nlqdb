@@ -63,20 +63,23 @@ FROM ${statements} s
 WHERE s.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
   AND s.toplevel AND s.queryid IS NOT NULL`;
 
-// `pg_stat_statements` by its extension's schema, never by the path: a schema
-// first on it (`"$user"`, the owner's) could hold a view of that name.
+// A `pg_stat_statements` view (or `_info`) by its extension's schema, never by
+// the path: a schema first on it (`"$user"`, the owner's) could hold one of that name.
 const STATEMENTS_SCHEMA_SQL = `
 SELECT n.nspname FROM pg_catalog.pg_extension e
 JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
 WHERE e.extname = 'pg_stat_statements'`;
 
-export async function statementsRelation(query: PostgresQueryFn): Promise<string> {
+export async function statementsRelation(
+  query: PostgresQueryFn,
+  view: "pg_stat_statements" | "pg_stat_statements_info" = "pg_stat_statements",
+): Promise<string> {
   const { rows } = await query(STATEMENTS_SCHEMA_SQL, []);
   const schema = rows[0]?.["nspname"];
   if (typeof schema !== "string") {
     throw new Error("pg_stat_statements is not installed in this database");
   }
-  return `${quoteIdent(schema)}.pg_stat_statements`;
+  return `${quoteIdent(schema)}.${view}`;
 }
 
 // One read of every fingerprint's counters — an observe window's ends, and a

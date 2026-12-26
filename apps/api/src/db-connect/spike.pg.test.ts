@@ -30,6 +30,7 @@ import {
   openByoPostgres,
   snapshotIndexScans,
   snapshotPostgresStatements,
+  statementsRelation,
   statementWindow,
 } from "@nlqdb/db";
 import { describe, expect, it } from "vitest";
@@ -81,9 +82,9 @@ SELECT DISTINCT p.proname FROM pg_catalog.pg_proc p
 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = 'public'`;
 
-const NESTED_SQL = `
+const nestedSql = (statements: string) => `
 SELECT count(*)::int AS n, coalesce(sum(s.total_exec_time), 0)::float8 AS ms
-FROM pg_stat_statements s
+FROM ${statements} s
 WHERE s.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
   AND NOT s.toplevel`;
 
@@ -235,7 +236,10 @@ describe.skipIf(!url)("the attach door on the spike Postgres, then its one index
             ", ",
           )}; non-host schemas other than public with relations ${new Set([...relationsBySchema.values()].flatMap((s) => [...s]).filter((s) => s !== "public" && !HOST_SCHEMAS.has(s))).size}, named by skipped fingerprints ${otherSchemas.size}`,
       );
-      const { rows: nested } = await conn.query(NESTED_SQL, []);
+      const { rows: nested } = await conn.query(
+        nestedSql(await statementsRelation(conn.query)),
+        [],
+      );
       const { rows: track } = await conn.query("SHOW pg_stat_statements.track", []);
       // biome-ignore lint/suspicious/noConsole: the nested-statement count belongs in the CI log
       console.log(
@@ -260,7 +264,7 @@ describe.skipIf(!url)("the attach door on the spike Postgres, then its one index
       // Both resets, since the scans and the writes are cumulative from different ones.
       const { rows: reset } = await conn.query(
         `SELECT extract(epoch FROM now() - d.stats_reset)::float8 AS scans_s,
-                (SELECT extract(epoch FROM now() - stats_reset)::float8 FROM pg_stat_statements_info) AS statements_s
+                (SELECT extract(epoch FROM now() - stats_reset)::float8 FROM ${await statementsRelation(conn.query, "pg_stat_statements_info")}) AS statements_s
          FROM pg_catalog.pg_stat_database d WHERE d.datname = current_database()`,
         [],
       );

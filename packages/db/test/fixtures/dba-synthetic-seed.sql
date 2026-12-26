@@ -2,6 +2,9 @@
 -- schema an agent might ship — PKs, FKs and a few non-covering indexes. Each run
 -- drops and recreates `dba_synth`, so the seed is idempotent.
 -- Tier 1 reads the workload from pg_stat_statements (preloaded by CI).
+-- The parallel test files create it too: two concurrent `IF NOT EXISTS` race
+-- on its catalog row, so each takes this lock (held to the script's commit) first.
+SELECT pg_advisory_xact_lock(hashtext('nlqdb_test_pg_stat_statements'));
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 DROP SCHEMA IF EXISTS dba_synth CASCADE;
 CREATE SCHEMA dba_synth;
