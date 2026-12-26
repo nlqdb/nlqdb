@@ -24,6 +24,7 @@
 import { type CreateIndexProposal, createIndexProposal } from "./dba-proposal.ts";
 import { withDbaSpan, withObserveSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
+import { quoteIdent } from "./render-byo-postgres.ts";
 
 // The cumulative counters of one fingerprint (`queryid`), in ms.
 export type StatementCounters = {
@@ -51,16 +52,32 @@ export type FingerprintWindow = {
 
 // Top-level statements of the attached database only: other databases on the
 // cluster and statements nested in functions aren't this app's fingerprints.
-const SNAPSHOT_SQL = `
+const snapshotSql = (statements: string) => `
 SELECT s.queryid::text AS fingerprint,
        s.query,
        s.calls::float8 AS calls,
        s.total_exec_time::float8 AS total_ms,
        s.stddev_exec_time::float8 AS stddev_ms,
        s.rows::float8 AS rows
-FROM pg_stat_statements s
+FROM ${statements} s
 WHERE s.dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
   AND s.toplevel AND s.queryid IS NOT NULL`;
+
+// `pg_stat_statements` by its extension's schema, never by the path: a schema
+// first on it (`"$user"`, the owner's) could hold a view of that name.
+const STATEMENTS_SCHEMA_SQL = `
+SELECT n.nspname FROM pg_catalog.pg_extension e
+JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+WHERE e.extname = 'pg_stat_statements'`;
+
+export async function statementsRelation(query: PostgresQueryFn): Promise<string> {
+  const { rows } = await query(STATEMENTS_SCHEMA_SQL, []);
+  const schema = rows[0]?.["nspname"];
+  if (typeof schema !== "string") {
+    throw new Error("pg_stat_statements is not installed in this database");
+  }
+  return `${quoteIdent(schema)}.pg_stat_statements`;
+}
 
 // One read of every fingerprint's counters — an observe window's ends, and a
 // verify window's — under the loop's span (`GLOBAL-014`).
@@ -69,7 +86,7 @@ export function snapshotPostgresStatements(
   schema: string,
 ): Promise<StatementSnapshot> {
   return withDbaSpan("db.observe", "snapshot_statements", schema, async () => {
-    const { rows } = await query(SNAPSHOT_SQL, []);
+    const { rows } = await query(snapshotSql(await statementsRelation(query)), []);
     const snapshot: StatementSnapshot = new Map();
     for (const row of rows) {
       const calls = Number(row["calls"]);
