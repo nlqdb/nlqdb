@@ -12,8 +12,6 @@ are defined in `GLOBAL-043` item 9.
 
 Agent-found defects on kept surfaces. Number: the scorecard row each names.
 
-- [ ] Run no app function while observing or applying: Tier 1's `EXPLAIN (GENERIC_PLAN)` of a window statement folds an immutable app function with no parameter (`WHERE x = app.g()`) as nlqdb's role, and the retype apply (run 364) rewrites the table, rebuilding every index's expression and predicate on each row as the applying role. Number: paths that run app code as nlqdb's role 2 → 0.
-
 ## 1b — Real-traffic proof
 
 Postgres spike (market proof, `SPIKE_PG_URL`, `GLOBAL-043` item 10) and the

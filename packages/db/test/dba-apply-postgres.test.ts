@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { appCodeIndexOn } from "../src/dba-app-code.ts";
 import {
   applyProposal,
   autovacuumProposal,
@@ -339,10 +340,18 @@ describe("retypeColumnProposal", () => {
     const p = retype([]);
     expect(p.to).toMatch(/^nlqdb_orders_status_[0-9a-f]{8}$/);
     const to = `"app"."${p.to}"`;
+    // Each way first refuses a table whose index calls app code, under the lock.
+    const guard = [
+      `LOCK TABLE "app"."orders" IN ACCESS EXCLUSIVE MODE;`,
+      `IF ${appCodeIndexOn(`'"app"."orders"'::pg_catalog.regclass::pg_catalog.oid`)} THEN`,
+      "RAISE EXCEPTION USING MESSAGE = 'app.orders has an index that calls app code, which its rewrite would run on every row; not retyped';",
+      "END IF;",
+    ];
     expect(p.ddl).toBe(
       [
         "DO $nlqdb$ BEGIN",
         "SET LOCAL lock_timeout = '3s';",
+        ...guard,
         `CREATE TYPE ${to} AS ENUM ('done', 'it''s', 'open');`,
         `ALTER TABLE "app"."orders" DROP CONSTRAINT "orders_status_check", ALTER COLUMN "status" DROP DEFAULT, ALTER COLUMN "status" TYPE ${to} USING "status"::text::${to}, ALTER COLUMN "status" SET DEFAULT 'open'::${to};`,
         `ANALYZE "app"."orders" ("status");`,
@@ -353,6 +362,7 @@ describe("retypeColumnProposal", () => {
       [
         "DO $nlqdb$ BEGIN",
         "SET LOCAL lock_timeout = '3s';",
+        ...guard,
         `ALTER TABLE "app"."orders" ALTER COLUMN "status" DROP DEFAULT, ALTER COLUMN "status" TYPE character varying(32) USING "status"::text, ALTER COLUMN "status" SET DEFAULT 'open'::character varying, ADD CONSTRAINT "orders_status_check" CHECK (((status)::text = ANY ((ARRAY['open'::character varying, 'done'::character varying, 'it''s'::character varying])::text[])));`,
         `DROP TYPE ${to};`,
         `ANALYZE "app"."orders" ("status");`,

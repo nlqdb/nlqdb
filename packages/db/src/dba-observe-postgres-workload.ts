@@ -21,6 +21,7 @@
 // storage, realtime, its dashboard), and they would spend the per-observe
 // EXPLAIN budget on tables nlqdb never proposes for.
 
+import { APP_CODE_NAMES_SQL, type AppCodeNames, appCodeNames } from "./dba-app-code.ts";
 import { type CreateIndexProposal, createIndexProposal } from "./dba-proposal.ts";
 import { withDbaSpan, withObserveSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
@@ -181,21 +182,43 @@ SELECT c.relname FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm')`;
 
+const OPERATOR_RUNS = /[+\-*/<>=~!@#%^&|`?]+/g;
+
+// Whether planning `sql` could run app code (`dba-app-code.ts`): it names one
+// of `app`'s names, or holds one of its operators within a run of operator
+// characters and names a relation that operator binds on. Comments and
+// literals read as text, so they can only skip more.
+export function namesAppCode(sql: string, app: AppCodeNames): boolean {
+  const named = new Set(namedRelations(sql));
+  if ([...named].some((id) => app.names.has(id))) return true;
+  const runs = [...sql.matchAll(OPERATOR_RUNS)].map(([run]) => run);
+  return app.operators.some(
+    ({ op, rel }) => (rel === null || named.has(rel)) && runs.some((run) => run.includes(op)),
+  );
+}
+
 // The window's fingerprints Tier 1 plans, heaviest first: explainable single
 // statements that name a relation of `schema` (an unquoted identifier folded
-// to lower case, as Postgres does). A name shared with another schema's table
-// costs one EXPLAIN; the plan's schema check then drops it.
+// to lower case, as Postgres does) and no app code. A name shared with
+// another schema's table costs one EXPLAIN; the plan's schema check then
+// drops it.
 async function tier1Candidates(
   query: PostgresQueryFn,
   schema: string,
   window: FingerprintWindow[],
+  funnel: Tier1Funnel,
 ): Promise<FingerprintWindow[]> {
   const { rows } = await query(RELATIONS_SQL, [schema]);
   const relations = new Set(rows.map((r) => String(r["relname"])));
   const namesRelation = (sql: string) => namedRelations(sql).some((id) => relations.has(id));
-  return window.filter(
+  const named = window.filter(
     (w) => EXPLAINABLE.test(w.query) && !w.query.includes(";") && namesRelation(w.query),
   );
+  if (named.length === 0) return named;
+  const app = appCodeNames((await query(APP_CODE_NAMES_SQL, [])).rows);
+  const planned = named.filter((w) => !namesAppCode(w.query, app));
+  funnel.appCode = named.length - planned.length;
+  return planned;
 }
 
 const SCALAR = String.raw`(?:\$\d+|\(\$\d+\)::[^()]+?|'(?:[^']|'')*'(?:::[\w ]+)?|-?\d+(?:\.\d+)?)`;
@@ -394,6 +417,8 @@ const serves = (p: CreateIndexProposal, scan: SeqScanFilter) => {
 export type Tier1Funnel = {
   // Candidates before the per-observe cap; those past it wait for a later observe.
   candidates: number;
+  // Not planned: the statement names app code, which planning would run.
+  appCode: number;
   planned: number;
   unplanned: number;
   // The SQLSTATE each unplanned fingerprint failed with.
@@ -430,6 +455,7 @@ export type Tier1Funnel = {
 
 export const newTier1Funnel = (): Tier1Funnel => ({
   candidates: 0,
+  appCode: 0,
   planned: 0,
   unplanned: 0,
   unplannedCodes: [],
@@ -488,7 +514,7 @@ export function observePostgresWorkload(
 ): Promise<CreateIndexProposal[]> {
   return withObserveSpan("observe_workload", schema, async (span) => {
     const proposals: CreateIndexProposal[] = [];
-    const candidates = await tier1Candidates(query, schema, window);
+    const candidates = await tier1Candidates(query, schema, window, funnel);
     funnel.candidates = candidates.length;
     for (const w of candidates.slice(0, MAX_FINGERPRINTS)) {
       let plan: PlanNode;

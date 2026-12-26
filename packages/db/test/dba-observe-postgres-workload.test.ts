@@ -1,5 +1,7 @@
 import { createTestTelemetry } from "@nlqdb/otel/test";
 import { describe, expect, it } from "vitest";
+import { appCodeNames } from "../src/dba-app-code.ts";
+import { namesAppCode } from "../src/dba-observe-postgres-workload.ts";
 import {
   type FingerprintWindow,
   newTier1Funnel,
@@ -113,7 +115,8 @@ describe("observePostgresWorkload", () => {
     });
     const [p] = await observePostgresWorkload(query, "app", [window("SELECT 1 FROM users")]);
     expect(p?.columns).toEqual(["email"]);
-    expect(sqls).toHaveLength(2);
+    // The app-code names, the plan, the table check.
+    expect(sqls).toHaveLength(3);
   });
 
   it.each([
@@ -503,5 +506,62 @@ describe("observePostgresWorkload", () => {
     await expect(
       observePostgresWorkload(query, "app", [window("SELECT a FROM users WHERE a = $1")]),
     ).rejects.toThrow(/CONNECTION_CLOSED/);
+  });
+});
+
+describe("namesAppCode", () => {
+  const app = appCodeNames([
+    { kind: "name", name: "home_region", rel: null },
+    { kind: "name", name: "Hot View", rel: null },
+    { kind: "operator", name: "===", rel: "events" },
+    { kind: "operator", name: "@@@", rel: null },
+    { kind: "other", name: "x" },
+    { kind: "name", name: null },
+  ]);
+
+  it("matches an app function or tainted relation by its folded or quoted name", () => {
+    expect(namesAppCode("SELECT id FROM users WHERE region = app.HOME_REGION()", app)).toBe(true);
+    expect(namesAppCode('SELECT * FROM "Hot View" WHERE id = $1', app)).toBe(true);
+    expect(namesAppCode("SELECT * FROM hot_view WHERE id = $1", app)).toBe(false);
+    expect(namesAppCode('SELECT "home_region" FROM users', app)).toBe(true);
+  });
+
+  it("matches an app operator only where it can bind: on a relation with its type, or anywhere when polymorphic", () => {
+    expect(namesAppCode("SELECT 1 FROM events WHERE a === $1", app)).toBe(true);
+    expect(namesAppCode("SELECT 1 FROM users WHERE a === $1", app)).toBe(false);
+    expect(namesAppCode("SELECT 1 FROM users WHERE a @@@ $1", app)).toBe(true);
+    expect(namesAppCode("SELECT 1 FROM users WHERE a OPERATOR(app.@@@) $1", app)).toBe(true);
+    expect(namesAppCode("SELECT 1 FROM events WHERE a = $1", app)).toBe(false);
+  });
+});
+
+describe("observePostgresWorkload and app code", () => {
+  it("skips, unplanned, a statement whose plan would run app code, and counts it", async () => {
+    const explained: string[] = [];
+    const query: PostgresQueryFn = async (sql) => {
+      if (sql.includes("relkind IN")) return relations;
+      if (sql.includes("WITH RECURSIVE named"))
+        return { rows: [{ kind: "name", name: "home_region", rel: null }] };
+      if (sql.startsWith("EXPLAIN")) {
+        explained.push(sql);
+        return { rows: [{ "QUERY PLAN": [{ Plan: seqScan("(u.a = $1)") }] }] };
+      }
+      return { rows: [{ ...bigTable, known_columns: 1 }] };
+    };
+    const funnel = newTier1Funnel();
+    const proposals = await observePostgresWorkload(
+      query,
+      "app",
+      [
+        window("SELECT a FROM users WHERE region = app.home_region()", 200),
+        window("SELECT a FROM users WHERE a = $1"),
+      ],
+      funnel,
+    );
+    expect(explained).toEqual([
+      "EXPLAIN (GENERIC_PLAN, VERBOSE, FORMAT JSON) SELECT a FROM users WHERE a = $1",
+    ]);
+    expect(proposals.map((p) => p.columns)).toEqual([["a"]]);
+    expect(funnel).toMatchObject({ candidates: 1, appCode: 1, planned: 1 });
   });
 });
