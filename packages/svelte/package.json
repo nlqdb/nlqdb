@@ -16,11 +16,11 @@
   },
   "peerDependencies": {
     "@nlqdb/elements": "workspace:*",
-    "svelte": "^5.61.1"
+    "svelte": "^5.63.0"
   },
   "devDependencies": {
     "@nlqdb/elements": "workspace:*",
-    "svelte": "^5.61.1",
+    "svelte": "^5.63.0",
     "typescript": "^6.0.3"
   }
 }
