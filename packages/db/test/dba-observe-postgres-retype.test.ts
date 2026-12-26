@@ -75,7 +75,7 @@ describe("judgeEnumRetype", () => {
     const { sent, query } = judge(new Error(`${ENUM_JUDGE} {"safe":true,"judged":2}`));
     const window = [
       seen("1", 'SELECT status FROM "app"."orders" WHERE status = $1'),
-      seen("2", "UPDATE orders SET status = $1 WHERE \"x$y$z\" = $2 /* it's $$ */ -- '"),
+      seen("2", "UPDATE orders SET status = $1 WHERE \"x$y;z\" = $2 /* it's $$; */ -- ';"),
       seen("3", "SELECT 1 FROM users"),
       seen("4", "VACUUM ANALYZE app.orders"),
       seen("5", "CREATE INDEX ON app.orders (id)"),
@@ -106,6 +106,13 @@ describe("judgeEnumRetype", () => {
       fingerprint: "2",
       error: "more than one statement",
     });
+    expect(await judgeEnumRetype(query, target, [seen("3", 'SELECT "status FROM orders')])).toEqual(
+      {
+        safe: false,
+        fingerprint: "3",
+        error: "an unclosed quoted name",
+      },
+    );
     expect(sent).toHaveLength(0);
   });
 

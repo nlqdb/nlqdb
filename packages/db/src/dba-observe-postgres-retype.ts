@@ -19,9 +19,9 @@
 //   passed to a text function fails there. A text holding a string literal
 //   is refused unsent: `pg_stat_statements` stores literals as parameters, so
 //   a real window holds none, and a value outside the set arrives as the
-//   parameter case below. A PL/pgSQL
-//   body is neither a statement of the window nor a dependency Postgres
-//   records, so one that treats it as text goes unseen;
+//   parameter case below. A PL/pgSQL body is neither a statement of the
+//   window nor a dependency Postgres records, so one that treats it as text
+//   goes unseen;
 // - its label is at least `MIN_AVG_WIDTH` bytes on average (`pg_stats`), so
 //   the 4-byte enum saves something; and its table is at most
 //   `MAX_TABLE_BYTES`, since the retype rewrites it under an ACCESS EXCLUSIVE
@@ -29,11 +29,12 @@
 // - the window read its table: verify judges it on those reads.
 //
 // What it does change, and the reason says so for the one who applies it: a
-// value outside the set — written, or compared with as a parameter — now fails (22P02) where the text matched nothing or broke the
-// CHECK (23514); and a client that types its string parameters `varchar`
-// (JDBC's default `stringtype`) fails every comparison on the column (no
-// `enum = varchar` operator). A failed statement leaves no
-// `pg_stat_statements` row, so verify, judging p95s, sees neither.
+// value outside the set — written, or compared with as a parameter — now
+// fails (22P02) where the text matched nothing or broke the CHECK (23514);
+// and a client that types its string parameters `varchar` (JDBC's default
+// `stringtype`) fails every comparison on the column (no `enum = varchar`
+// operator). A failed statement leaves no `pg_stat_statements` row, so
+// verify, judging p95s, sees neither.
 
 import { tableFingerprints } from "./dba-observe-postgres-unused.ts";
 import { type FingerprintWindow, namedRelations } from "./dba-observe-postgres-workload.ts";
@@ -279,13 +280,15 @@ function twinOf(sql: string, schema: string, table: string): string {
   return sql.replace(new RegExp(`${spell(schema)}\\s*\\.\\s*(${spell(table)})`, "g"), "pg_temp.$1");
 }
 
-// Whether a text holds a string literal outside its comments and quoted
-// names. `PREPARE` runs a literal's type input as it parses, and the input of
-// an array or row of a domain runs the domain's CHECK: app code, as this role.
-// A real window holds none (`pg_stat_statements` stores each as `$n`), so a
-// text that does is refused unsent. A `$` before anything but a digit counts:
-// it opens a dollar quote, or is a rare name the safe side refuses.
-function carriesLiteral(sql: string): boolean {
+// Why a statement's text is refused unsent, or null; its comments and quoted
+// names are skipped as Postgres's lexer skips them. `EXECUTE` runs
+// every statement in its string, so a second one after a `;` would run, not
+// be prepared. `PREPARE` runs a string literal's type input as it parses, and
+// the input of an array or row of a domain runs the domain's CHECK: app code,
+// as this role. A real window holds neither (`pg_stat_statements` stores each
+// literal as `$n`). A `$` before anything but a digit counts as a literal: it
+// opens a dollar quote, or is a rare name the safe side refuses.
+function unsendable(sql: string): string | null {
   let depth = 0;
   for (let i = 0; i < sql.length; i++) {
     const two = sql.slice(i, i + 2);
@@ -301,12 +304,14 @@ function carriesLiteral(sql: string): boolean {
       while (i < sql.length && sql[i] !== "\n" && sql[i] !== "\r") i++;
     } else if (sql[i] === '"') {
       i = sql.indexOf('"', i + 1);
-      if (i < 0) return true;
+      if (i < 0) return "an unclosed quoted name";
+    } else if (sql[i] === ";") {
+      if (/\S/.test(sql.slice(i + 1))) return "more than one statement";
     } else if (sql[i] === "'" || (sql[i] === "$" && !/\d/.test(sql[i + 1] ?? ""))) {
-      return true;
+      return "a string literal";
     }
   }
-  return false;
+  return null;
 }
 
 function escapeRe(s: string): string {
@@ -333,16 +338,9 @@ export async function judgeEnumRetype(
       fingerprint: w.fingerprint,
       twin: twinOf(w.query, target.schema, target.table),
     }));
-  // `EXECUTE` runs every statement in its string, so a text carrying a second
-  // one after a `;` would run it, not prepare it: refused unsent. A `;` inside
-  // a quote or comment refuses too — the safe side.
-  const chained = statements.find((s) => /;\s*\S/.test(s.twin));
-  if (chained) {
-    return { safe: false, fingerprint: chained.fingerprint, error: "more than one statement" };
-  }
-  const literal = statements.find((s) => carriesLiteral(s.twin));
-  if (literal) {
-    return { safe: false, fingerprint: literal.fingerprint, error: "a string literal" };
+  for (const s of statements) {
+    const error = unsendable(s.twin);
+    if (error) return { safe: false, fingerprint: s.fingerprint, error };
   }
   try {
     await query(judgeBlock(JSON.stringify({ ...target, statements })), []);
