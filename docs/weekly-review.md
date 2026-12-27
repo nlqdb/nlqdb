@@ -11,7 +11,8 @@ Row 16 and CI's `spike-attach` job read the index's fingerprint since the
 reads (calls, mean, σ = (p95 − mean)/1.65): 12-23→12-24, 871 calls, mean
 5.35 ms, p95 est. ≈ 28 ms; **12-24→12-26, 932 calls, mean 8.81 ms, p95 est.
 ≈ 41 ms** — against 7.706 / 65.2 ms before. The mean is back above the
-pre-index level, and mailbox #3 asks the founder to call pass on "33×".
+pre-index level, and mailbox #3's pass case cited "33×" (now re-based:
+recommend wait for the windowed read).
 `GLOBAL-043` reads Tier 1 by snapshot-and-diff; this PR adds the fix-first
 box (`ROADMAP.md` § 0), the `daily.md` Gates line and the 12-26 re-read in
 the mailbox. Ops: row 12 5xx 0.12 % (0.75 % last week; floor < 0.1 %);
@@ -22,8 +23,8 @@ cap breached 12-21 (108 %) and 12-23 (104 %), other projects (mailbox #1,
 ## Monoculture: twelve playbook runs, zero real applies (check 2)
 
 11 of 12 runs built playbook kinds 1–3; run 366 was fix-first; 0 nulls
-(9 last week). Synthetic KPI B per kind moved 0 → 1 three times (#1373,
-#1375, #1379, #1382) and KPI C held 100 %. Real KPI B is still 0: the
+(9 last week). Synthetic KPI B moved 0 → 1 for kind 1 (Postgres #1373,
+D1 #1375), 2 (#1379) and 3 (#1382) and KPI C held 100 %. Real KPI B is still 0: the
 spike's drop (and a tune that was gone by 12-26) wait on mailbox #5;
 rateme12 has 0 drops and its run-359 Tier 1 proposal did not persist.
 Consecutive sequence steps, so rule 7 stays suspended; the real number

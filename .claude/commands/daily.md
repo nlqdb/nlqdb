@@ -149,7 +149,8 @@ table + the header lines, no changelog):
   of `pass × freshness`; put each suite's last-success date in the cell.
 - **Gates:** the spike's verdict (pending / pass / fail, the measured
   delta — since the apply and over the window since the previous read,
-  diffed from the cumulative counters per `GLOBAL-043`) and the love gate — returning builders (n/10).
+  diffed from the cumulative counters per `GLOBAL-043`) and the love gate —
+  returning builders (n/10).
 - **Surface integrity:** dead links on the deployed user-facing surfaces —
   including cross-app hrefs (nlqdb.com → docs.nlqdb.com) — counted by
   sweeping built output; target 0.
