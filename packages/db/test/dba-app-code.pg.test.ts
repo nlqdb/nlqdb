@@ -314,7 +314,7 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
 
   // Each in a transaction that rolls back: the cast check reads the whole
   // database, which the other Postgres test files share.
-  it("refuses a retype when an app cast or an app-installed extension's member could run", async () => {
+  it("refuses a retype when an app cast, an app-installed extension's member or a CHECK's SQL text could run", async () => {
     const retype = (table: string) =>
       retypeColumnProposal({
         schema: APP,
@@ -374,5 +374,32 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
         "code_owned",
       ),
     ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
+    // A CHECK calling only built-ins, one of which runs SQL text that calls an app function.
+    expect(
+      await rolledBack(
+        `CREATE TABLE ${APP}.code_sql_text (
+           id bigint,
+           status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")}))
+             CHECK (status IS NOT NULL AND pg_catalog.query_to_xml('SELECT ${APP}.trap_hit()', false, false, '') IS NOT NULL)
+         );
+         INSERT INTO ${APP}.code_sql_text SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;`,
+        "code_sql_text",
+      ),
+    ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
+    // Still retyped: a full-text index (`english` is unpinned) and a trusted
+    // extension an app role installed, whose members a superuser owns.
+    expect(
+      await rolledBack(
+        `DO $$ BEGIN EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO ${APP}_owner', pg_catalog.current_database()); END $$;
+         SET LOCAL ROLE ${APP}_owner;
+         CREATE EXTENSION pg_trgm SCHEMA ${APP};
+         RESET ROLE;
+         CREATE TABLE ${APP}.code_vetted (id bigint, body text, status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})));
+         CREATE INDEX ON ${APP}.code_vetted USING gin (body ${APP}.gin_trgm_ops);
+         CREATE INDEX ON ${APP}.code_vetted USING gin (pg_catalog.to_tsvector('english', body));
+         INSERT INTO ${APP}.code_vetted SELECT g, 'b' || g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;`,
+        "code_vetted",
+      ),
+    ).toEqual({ refusal: "applied", hit: 0 });
   }, 60_000);
 });

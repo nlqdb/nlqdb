@@ -1,8 +1,8 @@
 // App code the DBA loop must never run as its own role (`ROADMAP` § 0): a
 // function, operator or operator class an app role created, outside
-// `pg_catalog` / `information_schema` and not a member of an extension a
-// superuser installed (its objects are the installer's code, vetted with it;
-// PostGIS alone defines `=`). Planning runs such code, not just executing: the
+// `pg_catalog` / `information_schema` and not an extension member that a
+// superuser installed or owns (vetted with the extension; PostGIS alone
+// defines `=`). Planning runs such code, not just executing: the
 // planner folds an immutable or stable call on constants (`WHERE x = app.g()`)
 // and evaluates an operator against a column's most common values while it
 // estimates. Rebuilding an index runs its expression and predicate on every row.
@@ -30,14 +30,29 @@ function userNamespace(column: string): string {
   return `${column} NOT IN ('pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid, 'information_schema'::pg_catalog.regnamespace::pg_catalog.oid)`;
 }
 
-// Not a member of an extension a superuser installed. An app role may install
-// a trusted one (`citext`, `pg_trgm`) and then `ALTER EXTENSION … ADD` its own
-// objects to it, so membership alone vouches for nothing.
+// Not a member of an extension that vouches for it: one a superuser
+// installed, or a member a superuser owns (a trusted extension's script runs
+// as the bootstrap superuser, so `citext` or `pg_trgm` that an app role
+// installed — the norm on managed Postgres — still vouch for their own
+// objects). An app role that installed one may `ALTER EXTENSION … ADD` its
+// own objects to it, so membership alone vouches for nothing.
+const OWNERS = [
+  ["pg_proc", "proowner"],
+  ["pg_operator", "oprowner"],
+  ["pg_opclass", "opcowner"],
+  ["pg_opfamily", "opfowner"],
+  ["pg_type", "typowner"],
+] as const;
 function notExtension(classid: string, objid: string): string {
+  const owners = OWNERS.map(
+    ([catalog, owner]) =>
+      `SELECT m.${owner} FROM pg_catalog.${catalog} m WHERE ${classid} = ${REL(catalog)} AND m.oid = ${objid}`,
+  ).join("\n      UNION ALL ");
   return `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e
     JOIN pg_catalog.pg_extension x ON x.oid = e.refobjid
-    JOIN pg_catalog.pg_roles xo ON xo.oid = x.extowner AND xo.rolsuper
-    WHERE e.classid = ${classid} AND e.objid = ${objid} AND e.deptype = 'e')`;
+    WHERE e.classid = ${classid} AND e.objid = ${objid} AND e.deptype = 'e'
+      AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles xo WHERE xo.rolsuper AND xo.oid IN (
+      SELECT x.extowner UNION ALL ${owners})))`;
 }
 
 // The allowlist a rewrite or rebuild needs (`ROADMAP` § 0): true when the
@@ -45,7 +60,9 @@ function notExtension(classid: string, objid: string): string {
 // it can't vouch for rather than enumerating how app code runs. Every column
 // is of a vetted type, and every index, expression statistic and constraint
 // on it (or a foreign key into it) references only relations, constraints,
-// collations, namespaces, vetted types and built-in or extension functions,
+// collations, namespaces, text search configurations and dictionaries (their
+// parsers and templates are a superuser's C; initdb leaves `english` unpinned),
+// vetted types and built-in or extension functions,
 // operators and operator classes; and it has no inheritance child, which a
 // rewrite recurses into. With `index`, only what rebuilding that index reads: it and the
 // columns it keys on or filters by. A vetted type is built in, an
@@ -56,7 +73,10 @@ function notExtension(classid: string, objid: string): string {
 // cast is internal, and only a superuser writes C): the rewrite re-parses each constraint and index
 // from its text, as the revert's `CREATE INDEX` does, so a cast created after
 // it was stored can bind there, and a cast leaves no `pg_depend` row. Built-in
-// objects are pinned, so `pg_depend` records only the rest.
+// objects are pinned, so `pg_depend` records only the rest — and a CHECK may
+// call a built-in that runs SQL text (`query_to_xml('select app.f()', …)`) or
+// reads a view (`table_to_xml`), so each function a CHECK calls must be
+// immutable (an index's and a statistic's already are).
 export const vettedCodeOnly = (rel: string, index?: string) => {
   const objects = index
     ? `vd.classid = ${REL("pg_class")} AND vd.objid = ${index}`
@@ -69,14 +89,18 @@ export const vettedCodeOnly = (rel: string, index?: string) => {
     : "";
   const children = index
     ? ""
-    : `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits vh WHERE vh.inhparent = ${rel}) AND `;
+    : `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits vh WHERE vh.inhparent = ${rel})
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint vk
+    CROSS JOIN LATERAL pg_catalog.regexp_matches(vk.conbin::pg_catalog.text, ':(?:op)?funcid (\\d+)', 'g') vm
+    JOIN pg_catalog.pg_proc vf ON vf.oid = vm[1]::pg_catalog.oid
+    WHERE vk.conrelid = ${rel} AND vf.provolatile <> 'i') AND `;
   return `(${children}NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_attribute va
   WHERE va.attrelid = ${rel} AND va.attnum > 0 AND NOT va.attisdropped ${columns} AND NOT ${vettedType("va.atttypid")}
 ) AND NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_depend vd
   WHERE (${objects})
-    AND NOT (vd.refclassid IN (${REL("pg_class")}, ${REL("pg_constraint")}, ${REL("pg_collation")}, ${REL("pg_namespace")})
+    AND NOT (vd.refclassid IN (${REL("pg_class")}, ${REL("pg_constraint")}, ${REL("pg_collation")}, ${REL("pg_namespace")}, ${REL("pg_ts_config")}, ${REL("pg_ts_dict")})
       OR (vd.refclassid = ${REL("pg_type")} AND ${vettedType("vd.refobjid")})
       OR (vd.refclassid IN (${REL("pg_proc")}, ${REL("pg_operator")}, ${REL("pg_opclass")}, ${REL("pg_opfamily")})
         AND NOT (${APP_REF("vd")})))
