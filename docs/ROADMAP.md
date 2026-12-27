@@ -12,6 +12,7 @@ are defined in `GLOBAL-043` item 9.
 
 Agent-found defects on kept surfaces. Number: the scorecard row each names.
 
+- [ ] Read a kept change on its latest window, not cumulative since the apply: CI's `spike-attach` job reads the index's fingerprint only since 11-09 ("p95 est. 20.2 ms, keep" on 12-26), while the diff of its last reads gives mean 8.81 ms / p95 est. ≈ 41 ms for 12-24→12-26 against 7.706 / 65.2 ms before. Store each read's counters (calls, total, σ) where the next run finds them, print the window since the previous read and whether the fingerprint's plan still uses the index (`idx_scan` on it, the plan of its statement). Number: kept changes read on a latest window 0 → 1 (the spike index).
 ## 1b — Real-traffic proof
 
 Postgres spike (market proof, `SPIKE_PG_URL`, `GLOBAL-043` item 10) and the
