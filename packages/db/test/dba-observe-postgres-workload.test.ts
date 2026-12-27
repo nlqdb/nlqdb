@@ -513,6 +513,8 @@ describe("namesAppCode", () => {
   const app = appCodeNames([
     { kind: "name", name: "home_region", rel: null },
     { kind: "name", name: "Hot View", rel: null },
+    { kind: "call", name: "email", rel: null },
+    { kind: "call", name: "Odd Fn", rel: null },
     { kind: "operator", name: "===", rel: "events" },
     { kind: "operator", name: "@@@", rel: null },
     { kind: "other", name: "x" },
@@ -524,6 +526,13 @@ describe("namesAppCode", () => {
     expect(namesAppCode('SELECT * FROM "Hot View" WHERE id = $1', app)).toBe(true);
     expect(namesAppCode("SELECT * FROM hot_view WHERE id = $1", app)).toBe(false);
     expect(namesAppCode('SELECT "home_region" FROM users', app)).toBe(true);
+  });
+
+  it("matches a called-only app function where it is called, not where a column shares its name", () => {
+    expect(namesAppCode("SELECT email FROM users WHERE email = $1", app)).toBe(false);
+    expect(namesAppCode("SELECT id FROM users WHERE email = auth.EMAIL ()", app)).toBe(true);
+    expect(namesAppCode('SELECT id FROM users WHERE a = "Odd Fn"($1)', app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM users WHERE a = odd_fn($1)", app)).toBe(false);
   });
 
   it("matches an app operator only where it can bind: on a relation with its type, or anywhere when polymorphic", () => {

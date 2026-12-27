@@ -170,10 +170,13 @@ const IDENTS = new RegExp(IDENT, "g");
 const unquote = (ident: string): string =>
   ident.startsWith('"') ? ident.slice(1, -1).replaceAll('""', '"') : ident;
 
-// Every identifier a statement names, as Postgres folds it (unquoted to lower
-// case): a superset of the relations it reads or writes.
+// An identifier as Postgres folds it: unquoted to lower case.
+const fold = (id: string) => (id.startsWith('"') ? unquote(id) : id.toLowerCase());
+
+// Every identifier a statement names, folded: a superset of the relations it
+// reads or writes.
 export const namedRelations = (sql: string): string[] =>
-  [...sql.matchAll(IDENTS)].map(([id]) => (id.startsWith('"') ? unquote(id) : id.toLowerCase()));
+  [...sql.matchAll(IDENTS)].map(([id]) => fold(id));
 
 // The relations of `schema` a fingerprint can scan: tables, partitioned
 // tables, views and materialized views (a view's plan scans its base tables).
@@ -183,14 +186,16 @@ JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm')`;
 
 const OPERATOR_RUNS = /[+\-*/<>=~!@#%^&|`?]+/g;
+const CALLS = new RegExp(String.raw`(${IDENT})\s*\(`, "g");
 
 // Whether planning `sql` could run app code (`dba-app-code.ts`): it names one
-// of `app`'s names, or holds one of its operators within a run of operator
-// characters and names a relation that operator binds on. Comments and
-// literals read as text, so they can only skip more.
+// of `app`'s names, calls one of its functions, or holds one of its operators
+// within a run of operator characters and names a relation that operator
+// binds on. Comments and literals read as text, so they can only skip more.
 export function namesAppCode(sql: string, app: AppCodeNames): boolean {
   const named = new Set(namedRelations(sql));
   if ([...named].some((id) => app.names.has(id))) return true;
+  if ([...sql.matchAll(CALLS)].some(([, id = ""]) => app.calls.has(fold(id)))) return true;
   const runs = [...sql.matchAll(OPERATOR_RUNS)].map(([run]) => run);
   return app.operators.some(
     ({ op, rel }) => (rel === null || named.has(rel)) && runs.some((run) => run.includes(op)),

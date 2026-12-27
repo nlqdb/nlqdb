@@ -41,12 +41,32 @@ export const appCodeIndexOn = (rel: string) => `EXISTS (
 
 const REL = (catalog: string) => `'pg_catalog.${catalog}'::pg_catalog.regclass::pg_catalog.oid`;
 
+// True when the `named` row `n` refers to an immutable function, or an
+// operator backed by one: a default, generated column or CHECK is folded
+// without estimating, which calls only immutable functions on constants.
+const IMMUTABLE_REF = (n: string) => `(
+  (${n}.refclassid = ${REL("pg_proc")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc f
+    WHERE f.oid = ${n}.refobjid AND f.provolatile = 'i'))
+  OR (${n}.refclassid = ${REL("pg_operator")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_operator o
+    JOIN pg_catalog.pg_proc f ON f.oid = o.oprcode WHERE o.oid = ${n}.refobjid AND f.provolatile = 'i')))`;
+
+// True when the table `c`'s row-level security policies apply to nlqdb's
+// role, as Postgres decides it: enabled, and neither bypassed (superuser,
+// BYPASSRLS) nor waived for the owner. Otherwise planning never reads them.
+const RLS_APPLIES = `c.relrowsecurity
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
+      WHERE r.rolname = CURRENT_USER AND (r.rolsuper OR r.rolbypassrls))
+    AND (c.relforcerowsecurity OR NOT pg_catalog.pg_has_role(c.relowner, 'USAGE'))`;
+
 // The names a statement must not hold for nlqdb to plan it: each app
-// function, and each relation whose plan would reach app code — through an
-// index (its expression is folded as it loads), a default or generated
-// column, a CHECK (constraint exclusion folds it), a row-level security
-// policy or a rule; then each view or rule over one of those, and each parent
-// of a partition or child that is one. Triggers aren't planned. And each app
+// function called (`call`; by bare name too when its first argument is a row,
+// which `t.f` calls), and each relation whose plan would reach app code —
+// through an index (its expression is folded as it loads), a default or
+// generated column calling an immutable one, or a CHECK that does where
+// constraint exclusion reads it (a child's, or any with it `on`),
+// a row-level security policy that applies to nlqdb's role, or a rule; then
+// each view or rule over one of those, and each parent of a partition or
+// child that is one. Triggers aren't planned. And each app
 // operator with the relations holding a column of its argument types (a
 // domain's base type counts), or every relation (`rel` null) for a
 // polymorphic one: the planner resolves an operator by its operands' types,
@@ -56,16 +76,19 @@ const REL = (catalog: string) => `'pg_catalog.${catalog}'::pg_catalog.regclass::
 // estimated.
 export const APP_CODE_NAMES_SQL = `
 WITH RECURSIVE named AS (
-  SELECT d.classid, d.objid FROM pg_catalog.pg_depend d WHERE ${APP_REF("d")}
+  SELECT d.classid, d.objid, d.refclassid, d.refobjid FROM pg_catalog.pg_depend d WHERE ${APP_REF("d")}
 ), direct AS (
   SELECT i.indrelid AS rel FROM named n JOIN pg_catalog.pg_index i
     ON n.classid = ${REL("pg_class")} AND i.indexrelid = n.objid
   UNION SELECT a.adrelid FROM named n JOIN pg_catalog.pg_attrdef a
-    ON n.classid = ${REL("pg_attrdef")} AND a.oid = n.objid
+    ON n.classid = ${REL("pg_attrdef")} AND a.oid = n.objid AND ${IMMUTABLE_REF("n")}
   UNION SELECT k.conrelid FROM named n JOIN pg_catalog.pg_constraint k
-    ON n.classid = ${REL("pg_constraint")} AND k.oid = n.objid AND k.conrelid <> 0
+    ON n.classid = ${REL("pg_constraint")} AND k.oid = n.objid AND k.conrelid <> 0 AND ${IMMUTABLE_REF("n")}
+    AND (pg_catalog.current_setting('constraint_exclusion') = 'on'
+      OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h WHERE h.inhrelid = k.conrelid))
   UNION SELECT p.polrelid FROM named n JOIN pg_catalog.pg_policy p
     ON n.classid = ${REL("pg_policy")} AND p.oid = n.objid
+    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid AND ${RLS_APPLIES}
   UNION SELECT r.ev_class FROM named n JOIN pg_catalog.pg_rewrite r
     ON n.classid = ${REL("pg_rewrite")} AND r.oid = n.objid
 ), reached(rel) AS (
@@ -81,7 +104,9 @@ WITH RECURSIVE named AS (
 )
 SELECT 'name' AS kind, c.relname::pg_catalog.text AS name, NULL::pg_catalog.text AS rel
   FROM reached t JOIN pg_catalog.pg_class c ON c.oid = t.rel
-UNION SELECT 'name', p.proname::pg_catalog.text, NULL FROM pg_catalog.pg_proc p
+UNION SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_type t
+    WHERE t.oid = p.proargtypes[0] AND t.typtype = 'c') THEN 'name' ELSE 'call' END,
+    p.proname::pg_catalog.text, NULL FROM pg_catalog.pg_proc p
   WHERE ${userNamespace("p.pronamespace")} AND ${notExtension(REL("pg_proc"), "p.oid")}
 UNION SELECT 'operator', o.oprname::pg_catalog.text, r.relname::pg_catalog.text
   FROM pg_catalog.pg_operator o
@@ -96,18 +121,25 @@ UNION SELECT 'operator', o.oprname::pg_catalog.text, r.relname::pg_catalog.text
     AND (r.relname IS NOT NULL OR EXISTS (SELECT 1 FROM pg_catalog.pg_type p
       WHERE p.oid IN (o.oprleft, o.oprright) AND p.typtype = 'p'))`;
 
-// `operators`: each app operator, with a relation one binds on (null: any).
-export type AppCodeNames = { names: Set<string>; operators: { op: string; rel: string | null }[] };
+// `names` taint a statement wherever they appear, `calls` only before `(`,
+// `operators` each with a relation one binds on (null: any).
+export type AppCodeNames = {
+  names: Set<string>;
+  calls: Set<string>;
+  operators: { op: string; rel: string | null }[];
+};
 
 export function appCodeNames(rows: Record<string, unknown>[]): AppCodeNames {
   const names = new Set<string>();
+  const calls = new Set<string>();
   const operators: AppCodeNames["operators"] = [];
   for (const r of rows) {
     const name = r["name"];
     if (typeof name !== "string") continue;
     if (r["kind"] === "name") names.add(name);
+    if (r["kind"] === "call") calls.add(name);
     if (r["kind"] === "operator")
       operators.push({ op: name, rel: typeof r["rel"] === "string" ? r["rel"] : null });
   }
-  return { names, operators };
+  return { names, calls, operators };
 }

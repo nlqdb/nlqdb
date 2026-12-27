@@ -2,7 +2,8 @@
 // role (`ROADMAP` § 0): not while Tier 1 plans a window statement (the planner
 // folds `WHERE region = app.home_region()`, through a view too), and not while
 // a retype rewrites a table whose index calls one on every row, and not by
-// proposing a drop whose revert would rebuild such an index. Every trap
+// proposing a drop whose revert would rebuild such an index — while still
+// planning a statement on a table whose app code planning never runs. Every trap
 // bumps a sequence; the count is read around nlqdb's calls only, since the
 // app's own traffic runs its functions itself. Runs only when `PG_TEST_URL`
 // is set (CI's `test-dba-postgres` job).
@@ -56,7 +57,18 @@ INSERT INTO ${APP}.orders
   SELECT g, 'SKU' || g, (ARRAY[${LABELS.map((l) => `'${l}'`).join(", ")}])[1 + g % 3]
   FROM generate_series(1, 5000) g;
 CREATE INDEX orders_sku_norm_idx ON ${APP}.orders (${APP}.norm(sku));
-ANALYZE ${APP}.customers, ${APP}.orders;
+-- App code planning never runs: a stable default, a CHECK on a column, a policy
+-- nlqdb's role bypasses, and a function sharing a column's name, never called.
+CREATE FUNCTION ${APP}.stamp() RETURNS text LANGUAGE plpgsql STABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN 'x'; END $$;
+CREATE FUNCTION ${APP}.ok(text) RETURNS bool LANGUAGE plpgsql IMMUTABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN true; END $$;
+CREATE FUNCTION ${APP}.kind() RETURNS text LANGUAGE plpgsql STABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN 'x'; END $$;
+CREATE TABLE ${APP}.code_events (id bigint, kind text DEFAULT ${APP}.stamp() CHECK (${APP}.ok(kind)));
+ALTER TABLE ${APP}.code_events ENABLE ROW LEVEL SECURITY;
+CREATE POLICY code_events_own ON ${APP}.code_events USING (kind = ${APP}.kind());
+ANALYZE ${APP}.customers, ${APP}.orders, ${APP}.code_events;
 `;
 
 describe.skipIf(!url)("the DBA loop never runs the app's functions as its role", () => {
@@ -97,6 +109,7 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
       await admin.unsafe(`SELECT count(*) FROM ${APP}.orders WHERE status = $1`, [
         "pending_payment",
       ]);
+      await admin.unsafe(`SELECT id FROM ${APP}.code_events WHERE kind = $1`, ["a"]);
     }
     await admin.unsafe("SELECT pg_stat_force_next_flush()");
     // This file's statements only: a parallel file's share the table names.
@@ -130,6 +143,7 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
     // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log
     console.log(`app functions run as nlqdb's role: ${hit} (Tier 1 skipped ${funnel.appCode})`);
     expect(funnel.appCode).toBe(3);
+    expect(funnel.candidates).toBe(1);
     expect(retypes).toEqual([]);
     expect(drops.map((p) => p.index)).toEqual(["customers_note_idx"]);
     expect(hit).toBe(0);
