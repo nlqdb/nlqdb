@@ -171,6 +171,8 @@ CREATE FUNCTION ${APP}.lax(text) RETURNS bool LANGUAGE plpgsql IMMUTABLE
 DROP ROLE IF EXISTS ${APP}_owner;
 CREATE ROLE ${APP}_owner;
 GRANT USAGE, CREATE ON SCHEMA ${APP} TO ${APP}_owner;
+-- Only a type's owner may create a cast on it.
+ALTER TYPE ${APP}.label OWNER TO ${APP}_owner;
 `;
 
 describe.skipIf(!url)("the DBA loop never runs the app's functions as its role", () => {
@@ -314,7 +316,7 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
 
   // Each in a transaction that rolls back: the cast check reads the whole
   // database, which the other Postgres test files share.
-  it("refuses a retype when an app cast, an app-installed extension's member, an app overload or a CHECK's SQL text could run", async () => {
+  it("refuses a retype when an app cast, an app-installed extension's member, an app overload, a CHECK's SQL text or an app type a cast could bind on could run", async () => {
     const retype = (table: string) =>
       retypeColumnProposal({
         schema: APP,
@@ -352,7 +354,9 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
     // A cast created after the CHECK was stored binds when the rewrite re-parses it.
     expect(
       await rolledBack(
-        `CREATE CAST (${APP}.label AS text) WITH FUNCTION ${APP}.label_text(${APP}.label)`,
+        `SET LOCAL ROLE ${APP}_owner;
+         CREATE CAST (${APP}.label AS text) WITH FUNCTION ${APP}.label_text(${APP}.label);
+         RESET ROLE;`,
         "code_reparse",
       ),
     ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
@@ -393,6 +397,30 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
         "code_overload",
       ),
     ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
+    // No cast yet, so nothing for a database-wide check to find: one the app
+    // creates while the apply waits on a lock (a transaction holding the
+    // enum's name) binds when the rewrite re-parses an app type, another
+    // column of one, or the table's row.
+    for (const check of [
+      `((status || '')::${APP}.mood)::text IS NOT NULL`,
+      `status <> (mood)::text`,
+      `(code_typed)::text <> status`,
+    ])
+      expect(
+        await rolledBack(
+          `SET LOCAL ROLE ${APP}_owner;
+           CREATE TYPE ${APP}.mood AS ENUM (${LABELS.map((l) => `'${l}'`).join(", ")});
+           CREATE TABLE ${APP}.code_typed (
+             id bigint,
+             mood ${APP}.mood,
+             status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")}))
+               CHECK (${check})
+           );
+           INSERT INTO ${APP}.code_typed SELECT g, NULL, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;
+           RESET ROLE;`,
+          "code_typed",
+        ),
+      ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
     // A CHECK calling only built-ins, one of which runs SQL text that calls an app function.
     expect(
       await rolledBack(

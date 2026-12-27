@@ -68,22 +68,26 @@ function notExtension(classid: string, objid: string): string {
 // columns it keys on or filters by. A vetted type is built in, an
 // extension's, or an enum (labels, no code), or an array of one. A domain,
 // range, composite or other app type is refused: its CHECK, subtype_diff or
-// canonical function runs when a value is rebuilt. And the database has no
-// cast backed by app code (in a trusted language: a range's own multirange
-// cast is internal, and only a superuser writes C): the rewrite re-parses each constraint and index
-// from its text, as the revert's `CREATE INDEX` does, so a cast created after
-// it was stored can bind there, and a cast leaves no `pg_depend` row. Built-in
-// objects are pinned, so `pg_depend` records only the rest — and a CHECK may
-// call a built-in that runs SQL text (`query_to_xml('select app.f()', …)`) or
-// reads a view (`table_to_xml`), so each function a CHECK calls must be
-// immutable (an index's and a statistic's already are). With `column`, the
-// one a retype rewrites, no object it re-parses (one depending on the column)
-// calls a function or operator outside `pg_catalog`: one there is printed
-// schema-qualified and re-resolved by the column's new type, so an app
-// overload (`app.soundex(anyenum)` beside an extension's `app.soundex(text)`)
-// binds, while the pinned path resolves a bare name in `pg_catalog` alone.
+// canonical function runs when a value is rebuilt. Built-in objects are
+// pinned, so `pg_depend` records only the rest — and a CHECK may call a
+// built-in that runs SQL text (`query_to_xml('select app.f()', …)`) or reads
+// a view (`table_to_xml`), so each function a CHECK calls must be immutable
+// (an index's and a statistic's already are). With `column`, the one a
+// retype rewrites: the rewrite re-parses each object depending on it from its
+// text, so none may call a function or operator outside `pg_catalog` (one
+// there is printed schema-qualified and re-resolved by the column's new type,
+// so an app overload — `app.soundex(anyenum)` beside an extension's
+// `app.soundex(text)` — binds), and none may name a type, or another column
+// of a type, that a role other than a superuser or nlqdb's owns, nor a whole
+// row (the table's row type is the app's): a cast leaves no `pg_depend` row
+// and only a type's owner may create one, so these leave no type a cast
+// created since, even mid-apply, could bind on. With `index`, a cast the
+// revert's `CREATE INDEX` text could bind is refused database-wide instead
+// (one in a trusted language: a range's own multirange cast is internal, and
+// only a superuser writes C), as nothing locks `pg_cast`.
 export const vettedCodeOnly = (rel: string, scope: { index: string } | { column: string }) => {
   const index = "index" in scope ? scope.index : undefined;
+  const column = "column" in scope ? scope.column : undefined;
   const objects = index
     ? `vd.classid = ${REL("pg_class")} AND vd.objid = ${index}`
     : `(vd.classid = ${REL("pg_class")} AND vd.objid IN (SELECT vi.indexrelid FROM pg_catalog.pg_index vi WHERE vi.indrelid = ${rel}))
@@ -93,21 +97,32 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
     ? `AND va.attnum IN (SELECT vc.refobjsubid FROM pg_catalog.pg_depend vc WHERE vc.classid = ${REL("pg_class")}
         AND vc.objid = ${index} AND vc.refclassid = ${REL("pg_class")} AND vc.refobjid = ${rel})`
     : "";
-  const children = index
-    ? ""
-    : `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits vh WHERE vh.inhparent = ${rel})
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint vk
-    CROSS JOIN LATERAL pg_catalog.regexp_matches(vk.conbin::pg_catalog.text, ':(?:op)?funcid (\\d+)', 'g') vm
-    JOIN pg_catalog.pg_proc vf ON vf.oid = vm[1]::pg_catalog.oid
-    WHERE vk.conrelid = ${rel} AND vf.provolatile <> 'i')
+  const casts = index
+    ? ` AND NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_cast vc JOIN pg_catalog.pg_proc vp ON vp.oid = vc.castfunc
+    JOIN pg_catalog.pg_language vl ON vl.oid = vp.prolang AND vl.lanpltrusted
+  WHERE ${userNamespace("vp.pronamespace")} AND ${notExtension(REL("pg_proc"), "vp.oid")}
+)`
+    : "";
+  const rewrite = column
+    ? `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits vh WHERE vh.inhparent = ${rel})
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint vk WHERE vk.conrelid = ${rel}
+    AND (vk.conbin::pg_catalog.text ~ ':varattno 0 ' OR EXISTS (SELECT 1
+      FROM pg_catalog.regexp_matches(vk.conbin::pg_catalog.text, ':(?:op)?funcid (\\d+)', 'g') vm
+      JOIN pg_catalog.pg_proc vf ON vf.oid = vm[1]::pg_catalog.oid WHERE vf.provolatile <> 'i')))
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend vr JOIN pg_catalog.pg_depend vd
       ON vd.classid = vr.classid AND vd.objid = vr.objid
-    WHERE vr.refclassid = ${REL("pg_class")} AND vr.refobjid = ${rel} AND vr.refobjsubid = ${"column" in scope ? scope.column : "NULL"}
+    WHERE vr.refclassid = ${REL("pg_class")} AND vr.refobjid = ${rel} AND vr.refobjsubid = ${column}
       AND ((vd.refclassid = ${REL("pg_proc")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc vo
           WHERE vo.oid = vd.refobjid AND ${userNamespace("vo.pronamespace")}))
         OR (vd.refclassid = ${REL("pg_operator")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_operator vo
-          WHERE vo.oid = vd.refobjid AND ${userNamespace("vo.oprnamespace")})))) AND `;
-  return `(${children}NOT EXISTS (
+          WHERE vo.oid = vd.refobjid AND ${userNamespace("vo.oprnamespace")}))
+        OR (vd.refclassid = ${REL("pg_type")} AND NOT ${castProof("vd.refobjid")})
+        OR (vd.refclassid = ${REL("pg_class")} AND NOT (vd.refobjid = ${rel} AND vd.refobjsubid = ${column})
+          AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute vx WHERE vx.attrelid = vd.refobjid
+            AND vx.attnum = vd.refobjsubid AND NOT ${castProof("vx.atttypid")})))) AND `
+    : "";
+  return `(${rewrite}NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_attribute va
   WHERE va.attrelid = ${rel} AND va.attnum > 0 AND NOT va.attisdropped ${columns} AND NOT ${vettedType("va.atttypid")}
 ) AND NOT EXISTS (
@@ -117,12 +132,15 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
       OR (vd.refclassid = ${REL("pg_type")} AND ${vettedType("vd.refobjid")})
       OR (vd.refclassid IN (${REL("pg_proc")}, ${REL("pg_operator")}, ${REL("pg_opclass")}, ${REL("pg_opfamily")})
         AND NOT (${APP_REF("vd")})))
-) AND NOT EXISTS (
-  SELECT 1 FROM pg_catalog.pg_cast vc JOIN pg_catalog.pg_proc vp ON vp.oid = vc.castfunc
-    JOIN pg_catalog.pg_language vl ON vl.oid = vp.prolang AND vl.lanpltrusted
-  WHERE ${userNamespace("vp.pronamespace")} AND ${notExtension(REL("pg_proc"), "vp.oid")}
-))`;
+)${casts})`;
 };
+
+// True when only a superuser or nlqdb's own role may create a cast on the type
+// `oid`: Postgres lets only a type's owner create one.
+function castProof(oid: string): string {
+  return `EXISTS (SELECT 1 FROM pg_catalog.pg_type vq JOIN pg_catalog.pg_roles vw ON vw.oid = vq.typowner
+    WHERE vq.oid = ${oid} AND (vw.rolsuper OR vw.rolname = CURRENT_USER))`;
+}
 
 function vettedType(oid: string): string {
   return `EXISTS (SELECT 1 FROM pg_catalog.pg_type vt

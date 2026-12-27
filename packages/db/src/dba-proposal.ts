@@ -332,7 +332,7 @@ export function retypeColumnProposal(
   const guard = [
     `LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE;`,
     `IF NOT ${vettedCodeOnly(oid, { column: `(SELECT a.attnum FROM pg_catalog.pg_attribute a WHERE a.attrelid = ${oid} AND a.attname = ${sqlLiteral(p.column)})` })} THEN`,
-    `RAISE EXCEPTION USING MESSAGE = ${sqlLiteral(`${p.schema}.${p.table} holds code outside pg_catalog and extensions (a function, operator class or type in an index, statistic, constraint or column), or an extension's function or operator on ${p.column}, which its rewrite or ANALYZE could run on every row; not retyped`)};`,
+    `RAISE EXCEPTION USING MESSAGE = ${sqlLiteral(`${p.schema}.${p.table} holds code outside pg_catalog and extensions (a function, operator class or type in an index, statistic, constraint or column), or an extension's function or operator, an app type or a whole row on ${p.column}, which its rewrite or ANALYZE could run on every row; not retyped`)};`,
     "END IF;",
   ];
   return {

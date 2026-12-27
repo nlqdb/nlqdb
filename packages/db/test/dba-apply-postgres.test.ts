@@ -345,7 +345,7 @@ describe("retypeColumnProposal", () => {
     const guard = [
       `LOCK TABLE "app"."orders" IN ACCESS EXCLUSIVE MODE;`,
       `IF NOT ${vettedCodeOnly(oid, { column: `(SELECT a.attnum FROM pg_catalog.pg_attribute a WHERE a.attrelid = ${oid} AND a.attname = 'status')` })} THEN`,
-      "RAISE EXCEPTION USING MESSAGE = 'app.orders holds code outside pg_catalog and extensions (a function, operator class or type in an index, statistic, constraint or column), or an extension''s function or operator on status, which its rewrite or ANALYZE could run on every row; not retyped';",
+      "RAISE EXCEPTION USING MESSAGE = 'app.orders holds code outside pg_catalog and extensions (a function, operator class or type in an index, statistic, constraint or column), or an extension''s function or operator, an app type or a whole row on status, which its rewrite or ANALYZE could run on every row; not retyped';",
       "END IF;",
     ];
     expect(p.ddl).toBe(
