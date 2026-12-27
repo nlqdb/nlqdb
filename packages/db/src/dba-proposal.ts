@@ -9,6 +9,7 @@
 // `autovacuumProposal` is Postgres only (SQLite has no vacuum daemon), and so
 // is `retypeColumnProposal` (SQLite has no enum).
 
+import { vettedCodeOnly } from "./dba-app-code.ts";
 import { quoteIdent } from "./render-byo-postgres.ts";
 
 export type CreateIndexProposal = {
@@ -323,17 +324,30 @@ export function retypeColumnProposal(
     ...setDefault(columnDefault?.expr ?? ""),
     `ADD CONSTRAINT ${quoteIdent(check.name)} ${check.def}`,
   ];
+  // The rewrite rebuilds every index of the table and rechecks its
+  // constraints, and `ANALYZE` computes every expression statistic, on each
+  // row: refused, under the lock the rewrite takes anyway, unless the table
+  // holds only vetted code (`dba-app-code.ts`).
+  const oid = `${sqlLiteral(table)}::pg_catalog.regclass::pg_catalog.oid`;
+  const guard = [
+    `LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE;`,
+    `IF NOT ${vettedCodeOnly(oid, { column: `(SELECT a.attnum FROM pg_catalog.pg_attribute a WHERE a.attrelid = ${oid} AND a.attname = ${sqlLiteral(p.column)})` })} THEN`,
+    `RAISE EXCEPTION USING MESSAGE = ${sqlLiteral(`${p.schema}.${p.table} holds code outside pg_catalog and extensions (a function, operator class or type in an index, statistic, constraint or column), or an extension's function or operator, an app type or a whole row on ${p.column}, which its rewrite or ANALYZE could run on every row; not retyped`)};`,
+    "END IF;",
+  ];
   return {
     kind: "retype_column",
     tier: 1,
     ...rest,
     to: name,
     ddl: doBlock(
+      ...guard,
       `CREATE TYPE ${to} AS ENUM (${p.labels.map(sqlLiteral).join(", ")});`,
       `ALTER TABLE ${table} ${retype.join(", ")};`,
       `ANALYZE ${table} (${col});`,
     ),
     inverse: doBlock(
+      ...guard,
       `ALTER TABLE ${table} ${restore.join(", ")};`,
       `DROP TYPE ${to};`,
       `ANALYZE ${table} (${col});`,

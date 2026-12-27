@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { vettedCodeOnly } from "../src/dba-app-code.ts";
 import {
   applyProposal,
   autovacuumProposal,
@@ -339,10 +340,19 @@ describe("retypeColumnProposal", () => {
     const p = retype([]);
     expect(p.to).toMatch(/^nlqdb_orders_status_[0-9a-f]{8}$/);
     const to = `"app"."${p.to}"`;
+    // Each way first refuses a table holding unvetted code, under the lock.
+    const oid = `'"app"."orders"'::pg_catalog.regclass::pg_catalog.oid`;
+    const guard = [
+      `LOCK TABLE "app"."orders" IN ACCESS EXCLUSIVE MODE;`,
+      `IF NOT ${vettedCodeOnly(oid, { column: `(SELECT a.attnum FROM pg_catalog.pg_attribute a WHERE a.attrelid = ${oid} AND a.attname = 'status')` })} THEN`,
+      "RAISE EXCEPTION USING MESSAGE = 'app.orders holds code outside pg_catalog and extensions (a function, operator class or type in an index, statistic, constraint or column), or an extension''s function or operator, an app type or a whole row on status, which its rewrite or ANALYZE could run on every row; not retyped';",
+      "END IF;",
+    ];
     expect(p.ddl).toBe(
       [
         "DO $nlqdb$ BEGIN",
         "SET LOCAL lock_timeout = '3s';",
+        ...guard,
         `CREATE TYPE ${to} AS ENUM ('done', 'it''s', 'open');`,
         `ALTER TABLE "app"."orders" DROP CONSTRAINT "orders_status_check", ALTER COLUMN "status" DROP DEFAULT, ALTER COLUMN "status" TYPE ${to} USING "status"::text::${to}, ALTER COLUMN "status" SET DEFAULT 'open'::${to};`,
         `ANALYZE "app"."orders" ("status");`,
@@ -353,6 +363,7 @@ describe("retypeColumnProposal", () => {
       [
         "DO $nlqdb$ BEGIN",
         "SET LOCAL lock_timeout = '3s';",
+        ...guard,
         `ALTER TABLE "app"."orders" ALTER COLUMN "status" DROP DEFAULT, ALTER COLUMN "status" TYPE character varying(32) USING "status"::text, ALTER COLUMN "status" SET DEFAULT 'open'::character varying, ADD CONSTRAINT "orders_status_check" CHECK (((status)::text = ANY ((ARRAY['open'::character varying, 'done'::character varying, 'it''s'::character varying])::text[])));`,
         `DROP TYPE ${to};`,
         `ANALYZE "app"."orders" ("status");`,
@@ -417,8 +428,9 @@ describe("verifyApplied on a retype", () => {
   const db = (retyped: boolean) => {
     const ran: string[] = [];
     const query: PostgresQueryFn = async (sql) => {
-      ran.push(sql.includes("pg_attribute") ? "retyped?" : sql);
-      const rows = sql.includes("pg_attribute") && retyped ? [{ "?column?": 1 }] : [];
+      const read = !sql.startsWith("DO ") && sql.includes("pg_attribute");
+      ran.push(read ? "retyped?" : sql);
+      const rows = read && retyped ? [{ "?column?": 1 }] : [];
       return { rows, rowCount: rows.length };
     };
     return { ran, query };

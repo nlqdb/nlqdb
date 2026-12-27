@@ -21,6 +21,7 @@
 // storage, realtime, its dashboard), and they would spend the per-observe
 // EXPLAIN budget on tables nlqdb never proposes for.
 
+import { APP_CODE_NAMES_SQL, type AppCodeNames, appCodeNames } from "./dba-app-code.ts";
 import { type CreateIndexProposal, createIndexProposal } from "./dba-proposal.ts";
 import { withDbaSpan, withObserveSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
@@ -164,15 +165,34 @@ const MAX_SELECTIVITY = 0.05;
 // a write without running it.
 const EXPLAINABLE = /^\s*(SELECT|UPDATE|DELETE|WITH)\b/i;
 
-const IDENT = String.raw`(?:[A-Za-z_][\w$]*|"(?:[^"]|"")+")`;
+// Postgres takes any non-ASCII character as an identifier letter.
+const IDENT = String.raw`(?:[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*|"(?:[^"]|"")+")`;
 const IDENTS = new RegExp(IDENT, "g");
 const unquote = (ident: string): string =>
   ident.startsWith('"') ? ident.slice(1, -1).replaceAll('""', '"') : ident;
 
-// Every identifier a statement names, as Postgres folds it (unquoted to lower
-// case): a superset of the relations it reads or writes.
+// An identifier as Postgres folds it: unquoted, or only its ASCII letters to
+// lower case (Postgres keeps `Ë`; `toLowerCase` would not), then cut to the
+// 63 bytes it keeps of a longer one (whole characters), which still resolves.
+const fold = (id: string) =>
+  truncate(id.startsWith('"') ? unquote(id) : id.replace(/[A-Z]+/g, (s) => s.toLowerCase()));
+const utf8 = new TextEncoder();
+function truncate(name: string): string {
+  if (utf8.encode(name).length <= 63) return name;
+  let bytes = 0;
+  let cut = "";
+  for (const ch of name) {
+    bytes += utf8.encode(ch).length;
+    if (bytes > 63) break;
+    cut += ch;
+  }
+  return cut;
+}
+
+// Every identifier a statement names, folded: a superset of the relations it
+// reads or writes.
 export const namedRelations = (sql: string): string[] =>
-  [...sql.matchAll(IDENTS)].map(([id]) => (id.startsWith('"') ? unquote(id) : id.toLowerCase()));
+  [...sql.matchAll(IDENTS)].map(([id]) => fold(id));
 
 // The relations of `schema` a fingerprint can scan: tables, partitioned
 // tables, views and materialized views (a view's plan scans its base tables).
@@ -181,21 +201,50 @@ SELECT c.relname FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm')`;
 
+const OPERATOR_RUNS = /[+\-*/<>=~!@#%^&|`?]+/g;
+// A comment may stand between a function's name and its `(`; one that follows
+// a name counts as a call.
+const CALLS = new RegExp(String.raw`(${IDENT})\s*(?:\(|/\*|--)`, "g");
+// `U&"…"` spells an identifier in escapes; a statement holding one is not planned.
+const UNICODE_IDENT = /U&"/i;
+
+// Whether planning `sql` could run app code (`dba-app-code.ts`): it names one
+// of `app`'s names, calls one of its functions, or holds one of its operators
+// within a run of operator characters and names a relation that operator
+// binds on. Comments and literals read as text, so they can only skip more.
+export function namesAppCode(sql: string, app: AppCodeNames): boolean {
+  if (UNICODE_IDENT.test(sql)) return true;
+  const named = new Set(namedRelations(sql));
+  if ([...named].some((id) => app.names.has(id))) return true;
+  if ([...sql.matchAll(CALLS)].some(([, id = ""]) => app.calls.has(fold(id)))) return true;
+  const runs = [...sql.matchAll(OPERATOR_RUNS)].map(([run]) => run);
+  return app.operators.some(
+    ({ op, rel }) => (rel === null || named.has(rel)) && runs.some((run) => run.includes(op)),
+  );
+}
+
 // The window's fingerprints Tier 1 plans, heaviest first: explainable single
 // statements that name a relation of `schema` (an unquoted identifier folded
-// to lower case, as Postgres does). A name shared with another schema's table
-// costs one EXPLAIN; the plan's schema check then drops it.
+// to lower case, as Postgres does) and no app code. A name shared with
+// another schema's table costs one EXPLAIN; the plan's schema check then
+// drops it.
 async function tier1Candidates(
   query: PostgresQueryFn,
   schema: string,
   window: FingerprintWindow[],
+  funnel: Tier1Funnel,
 ): Promise<FingerprintWindow[]> {
   const { rows } = await query(RELATIONS_SQL, [schema]);
   const relations = new Set(rows.map((r) => String(r["relname"])));
   const namesRelation = (sql: string) => namedRelations(sql).some((id) => relations.has(id));
-  return window.filter(
+  const named = window.filter(
     (w) => EXPLAINABLE.test(w.query) && !w.query.includes(";") && namesRelation(w.query),
   );
+  if (named.length === 0) return named;
+  const app = appCodeNames((await query(APP_CODE_NAMES_SQL, [])).rows);
+  const planned = named.filter((w) => !namesAppCode(w.query, app));
+  funnel.appCode = named.length - planned.length;
+  return planned;
 }
 
 const SCALAR = String.raw`(?:\$\d+|\(\$\d+\)::[^()]+?|'(?:[^']|'')*'(?:::[\w ]+)?|-?\d+(?:\.\d+)?)`;
@@ -394,6 +443,8 @@ const serves = (p: CreateIndexProposal, scan: SeqScanFilter) => {
 export type Tier1Funnel = {
   // Candidates before the per-observe cap; those past it wait for a later observe.
   candidates: number;
+  // Not planned: the statement names app code, which planning would run.
+  appCode: number;
   planned: number;
   unplanned: number;
   // The SQLSTATE each unplanned fingerprint failed with.
@@ -430,6 +481,7 @@ export type Tier1Funnel = {
 
 export const newTier1Funnel = (): Tier1Funnel => ({
   candidates: 0,
+  appCode: 0,
   planned: 0,
   unplanned: 0,
   unplannedCodes: [],
@@ -488,7 +540,7 @@ export function observePostgresWorkload(
 ): Promise<CreateIndexProposal[]> {
   return withObserveSpan("observe_workload", schema, async (span) => {
     const proposals: CreateIndexProposal[] = [];
-    const candidates = await tier1Candidates(query, schema, window);
+    const candidates = await tier1Candidates(query, schema, window, funnel);
     funnel.candidates = candidates.length;
     for (const w of candidates.slice(0, MAX_FINGERPRINTS)) {
       let plan: PlanNode;
