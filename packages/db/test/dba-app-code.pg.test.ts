@@ -156,6 +156,21 @@ CREATE TABLE ${APP}.code_heir (
 CREATE TABLE ${APP}.code_heir_child () INHERITS (${APP}.code_heir);
 INSERT INTO ${APP}.code_heir_child SELECT g, ${`'${LABELS[0]}'`}, 'n' || g FROM generate_series(1, 1000) g;
 CREATE INDEX code_heir_child_norm_idx ON ${APP}.code_heir_child (${APP}.norm(note));
+-- It re-parses each constraint from its text, where a cast created since can bind.
+CREATE TYPE ${APP}.label AS ENUM (${LABELS.map((l) => `'${l}'`).join(", ")});
+CREATE TABLE ${APP}.code_reparse (
+  id bigint,
+  status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")}))
+    CHECK (((status || '')::${APP}.label)::text IS NOT NULL)
+);
+INSERT INTO ${APP}.code_reparse SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;
+CREATE FUNCTION ${APP}.label_text(${APP}.label) RETURNS text LANGUAGE plpgsql IMMUTABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN pg_catalog.concat($1); END $$;
+CREATE FUNCTION ${APP}.lax(text) RETURNS bool LANGUAGE plpgsql IMMUTABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN true; END $$;
+DROP ROLE IF EXISTS ${APP}_owner;
+CREATE ROLE ${APP}_owner;
+GRANT USAGE, CREATE ON SCHEMA ${APP} TO ${APP}_owner;
 `;
 
 describe.skipIf(!url)("the DBA loop never runs the app's functions as its role", () => {
@@ -180,7 +195,9 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
 
   afterAll(async () => {
     await conn?.close();
-    await admin?.unsafe(`DROP SCHEMA IF EXISTS ${APP} CASCADE; DROP ROLE IF EXISTS ${APP}_viewer`);
+    await admin?.unsafe(
+      `DROP SCHEMA IF EXISTS ${APP} CASCADE; DROP ROLE IF EXISTS ${APP}_viewer; DROP ROLE IF EXISTS ${APP}_owner`,
+    );
     await admin?.end();
   });
 
@@ -293,5 +310,69 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
       );
     expect(funnel.appCode).toBe(window.length);
     expect((await hits()) - before).toBe(0);
+  }, 60_000);
+
+  // Each in a transaction that rolls back: the cast check reads the whole
+  // database, which the other Postgres test files share.
+  it("refuses a retype when an app cast or an app-installed extension's member could run", async () => {
+    const retype = (table: string) =>
+      retypeColumnProposal({
+        schema: APP,
+        table,
+        column: "status",
+        from: "text",
+        labels: LABELS,
+        check: {
+          name: `${table}_status_check`,
+          def: `CHECK ((status = ANY (ARRAY[${LABELS.map((l) => `'${l}'::text`).join(", ")}])))`,
+        },
+        columnDefault: null,
+        reason: "test",
+        evidence: { rowEstimate: 1000, tableBytes: 0, avgWidth: 17, reads: [], writes: [] },
+      });
+    const trap = `SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS n FROM ${APP}.trap`;
+    const rolledBack = (setup: string, table: string) =>
+      admin
+        .begin(async (tx) => {
+          await tx.unsafe(setup);
+          const before = Number((await tx.unsafe(trap)).at(0)?.["n"]);
+          const refusal = await tx
+            .savepoint((sp) => sp.unsafe(retype(table).ddl))
+            .then(
+              () => "applied",
+              (e: Error) => e.message,
+            );
+          const hit = Number((await tx.unsafe(trap)).at(0)?.["n"]) - before;
+          throw Object.assign(new Error("rollback"), { result: { refusal, hit } });
+        })
+        .catch(
+          (e: { result?: { refusal: string; hit: number }; message: string }) =>
+            e.result ?? e.message,
+        );
+    // A cast created after the CHECK was stored binds when the rewrite re-parses it.
+    expect(
+      await rolledBack(
+        `CREATE CAST (${APP}.label AS text) WITH FUNCTION ${APP}.label_text(${APP}.label)`,
+        "code_reparse",
+      ),
+    ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
+    // An app role installs a trusted extension, then adds its own domain to it.
+    expect(
+      await rolledBack(
+        `DO $$ BEGIN EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO ${APP}_owner', pg_catalog.current_database()); END $$;
+         SET LOCAL ROLE ${APP}_owner;
+         CREATE EXTENSION fuzzystrmatch SCHEMA ${APP};
+         CREATE DOMAIN ${APP}.lax_text AS text CHECK (${APP}.lax(VALUE));
+         ALTER EXTENSION fuzzystrmatch ADD DOMAIN ${APP}.lax_text;
+         RESET ROLE;
+         CREATE TABLE ${APP}.code_owned (
+           id bigint,
+           status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")}))
+             CHECK ((status::${APP}.lax_text) IS NOT NULL)
+         );
+         INSERT INTO ${APP}.code_owned SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;`,
+        "code_owned",
+      ),
+    ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
   }, 60_000);
 });

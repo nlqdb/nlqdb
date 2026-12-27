@@ -1,8 +1,8 @@
 // App code the DBA loop must never run as its own role (`ROADMAP` § 0): a
 // function, operator or operator class an app role created, outside
-// `pg_catalog` / `information_schema` and not a member of an extension (an
-// extension's objects are the installer's code, vetted with it; PostGIS
-// alone defines `=`). Planning runs such code, not just executing: the
+// `pg_catalog` / `information_schema` and not a member of an extension a
+// superuser installed (its objects are the installer's code, vetted with it;
+// PostGIS alone defines `=`). Planning runs such code, not just executing: the
 // planner folds an immutable or stable call on constants (`WHERE x = app.g()`)
 // and evaluates an operator against a column's most common values while it
 // estimates. Rebuilding an index runs its expression and predicate on every row.
@@ -30,8 +30,13 @@ function userNamespace(column: string): string {
   return `${column} NOT IN ('pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid, 'information_schema'::pg_catalog.regnamespace::pg_catalog.oid)`;
 }
 
+// Not a member of an extension a superuser installed. An app role may install
+// a trusted one (`citext`, `pg_trgm`) and then `ALTER EXTENSION … ADD` its own
+// objects to it, so membership alone vouches for nothing.
 function notExtension(classid: string, objid: string): string {
   return `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend e
+    JOIN pg_catalog.pg_extension x ON x.oid = e.refobjid
+    JOIN pg_catalog.pg_roles xo ON xo.oid = x.extowner AND xo.rolsuper
     WHERE e.classid = ${classid} AND e.objid = ${objid} AND e.deptype = 'e')`;
 }
 
@@ -46,8 +51,12 @@ function notExtension(classid: string, objid: string): string {
 // columns it keys on or filters by. A vetted type is built in, an
 // extension's, or an enum (labels, no code), or an array of one. A domain,
 // range, composite or other app type is refused: its CHECK, subtype_diff or
-// canonical function runs when a value is rebuilt. Built-in objects are
-// pinned, so `pg_depend` records only the rest.
+// canonical function runs when a value is rebuilt. And the database has no
+// cast backed by app code (in a trusted language: a range's own multirange
+// cast is internal, and only a superuser writes C): the rewrite re-parses each constraint and index
+// from its text, as the revert's `CREATE INDEX` does, so a cast created after
+// it was stored can bind there, and a cast leaves no `pg_depend` row. Built-in
+// objects are pinned, so `pg_depend` records only the rest.
 export const vettedCodeOnly = (rel: string, index?: string) => {
   const objects = index
     ? `vd.classid = ${REL("pg_class")} AND vd.objid = ${index}`
@@ -70,7 +79,11 @@ export const vettedCodeOnly = (rel: string, index?: string) => {
     AND NOT (vd.refclassid IN (${REL("pg_class")}, ${REL("pg_constraint")}, ${REL("pg_collation")}, ${REL("pg_namespace")})
       OR (vd.refclassid = ${REL("pg_type")} AND ${vettedType("vd.refobjid")})
       OR (vd.refclassid IN (${REL("pg_proc")}, ${REL("pg_operator")}, ${REL("pg_opclass")}, ${REL("pg_opfamily")})
-        AND NOT ${APP_REF("vd")}))
+        AND NOT (${APP_REF("vd")})))
+) AND NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_cast vc JOIN pg_catalog.pg_proc vp ON vp.oid = vc.castfunc
+    JOIN pg_catalog.pg_language vl ON vl.oid = vp.prolang AND vl.lanpltrusted
+  WHERE ${userNamespace("vp.pronamespace")} AND ${notExtension(REL("pg_proc"), "vp.oid")}
 ))`;
 };
 

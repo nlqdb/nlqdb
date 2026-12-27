@@ -13,6 +13,7 @@ are defined in `GLOBAL-043` item 9.
 Agent-found defects on kept surfaces. Number: the scorecard row each names.
 
 - [ ] Read a kept change on its latest window, not cumulative since the apply: CI's `spike-attach` job reads the index's fingerprint only since 11-09 ("p95 est. 20.2 ms, keep" on 12-26), while the diff of its last reads gives mean 8.81 ms / p95 est. ≈ 41 ms for 12-24→12-26 against 7.706 / 65.2 ms before. Store each read's counters (calls, total, σ) where the next run finds them, print the window since the previous read and whether the fingerprint's plan still uses the index (`idx_scan` on it, the plan of its statement). Number: kept changes read on a latest window 0 → 1 (the spike index).
+- [ ] Re-check a drop's revert before it rebuilds: the inverse is the `CREATE INDEX CONCURRENTLY` text `pg_get_indexdef` gave at observe time, run on the session's unpinned `search_path` with no re-check, so an operator or implicit cast the app adds after the drop (an exact-type `<>` in a `"$user"` schema, a database-level `search_path`) binds in the rebuild and runs per row — as the table's owner, which Postgres runs index builds as, not as nlqdb (run 368's review: 100 trap hits on 100 rows). Re-run `vettedCodeOnly`'s test on the table's columns before the rebuild and pin the path for the `CONCURRENTLY` statement. Number: app-code paths in a revert 1 → 0.
 
 ## 1b — Real-traffic proof
 
