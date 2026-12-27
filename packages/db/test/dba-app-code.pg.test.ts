@@ -69,6 +69,37 @@ CREATE TABLE ${APP}.code_events (id bigint, kind text DEFAULT ${APP}.stamp() CHE
 ALTER TABLE ${APP}.code_events ENABLE ROW LEVEL SECURITY;
 CREATE POLICY code_events_own ON ${APP}.code_events USING (kind = ${APP}.kind());
 ANALYZE ${APP}.customers, ${APP}.orders, ${APP}.code_events;
+-- App code planning does run, by less direct paths: an SQL function inlined
+-- into a default or a child's CHECK, a policy applying to a view's owner (the
+-- test's role is a superuser, whom it would not), a partition key, an
+-- expression statistic.
+CREATE FUNCTION ${APP}.pick() RETURNS int LANGUAGE sql VOLATILE AS 'SELECT ${APP}.home_region()';
+CREATE FUNCTION ${APP}.fits(bigint) RETURNS bool LANGUAGE sql STABLE AS 'SELECT $1 > ${APP}.home_region()';
+CREATE TABLE ${APP}.code_defaults (id bigint, v int DEFAULT ${APP}.pick());
+CREATE TABLE ${APP}.code_parent (id bigint);
+CREATE TABLE ${APP}.code_child (CHECK (${APP}.fits(id))) INHERITS (${APP}.code_parent);
+CREATE TABLE ${APP}.code_secured (id bigint, region int);
+ALTER TABLE ${APP}.code_secured ENABLE ROW LEVEL SECURITY;
+CREATE POLICY code_secured_home ON ${APP}.code_secured USING (region = ${APP}.home_region());
+INSERT INTO ${APP}.code_secured SELECT g, g % 50 FROM generate_series(1, 1000) g;
+ANALYZE ${APP}.code_secured;
+DROP ROLE IF EXISTS ${APP}_viewer;
+CREATE ROLE ${APP}_viewer;
+GRANT USAGE ON SCHEMA ${APP} TO ${APP}_viewer;
+GRANT SELECT ON ${APP}.code_secured TO ${APP}_viewer;
+CREATE VIEW ${APP}.code_secured_view AS SELECT * FROM ${APP}.code_secured;
+ALTER VIEW ${APP}.code_secured_view OWNER TO ${APP}_viewer;
+CREATE TABLE ${APP}.code_keyed (id bigint) PARTITION BY RANGE ((id + ${APP}.home_region()));
+CREATE TABLE ${APP}.code_keyed_1 PARTITION OF ${APP}.code_keyed FOR VALUES FROM (0) TO (100);
+CREATE TABLE ${APP}.code_stats (id bigint, note text);
+CREATE STATISTICS ${APP}.code_stats_note ON (${APP}.norm(note) || ${APP}.home_region()) FROM ${APP}.code_stats;
+CREATE TABLE ${APP}.code_tags (
+  id bigint,
+  status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})),
+  note text
+);
+INSERT INTO ${APP}.code_tags SELECT g, ${`'${LABELS[0]}'`}, 'n' || g FROM generate_series(1, 1000) g;
+CREATE STATISTICS ${APP}.code_tags_note ON (${APP}.norm(note)) FROM ${APP}.code_tags;
 `;
 
 describe.skipIf(!url)("the DBA loop never runs the app's functions as its role", () => {
@@ -93,7 +124,7 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
 
   afterAll(async () => {
     await conn?.close();
-    await admin?.unsafe(`DROP SCHEMA IF EXISTS ${APP} CASCADE`);
+    await admin?.unsafe(`DROP SCHEMA IF EXISTS ${APP} CASCADE; DROP ROLE IF EXISTS ${APP}_viewer`);
     await admin?.end();
   });
 
@@ -153,5 +184,44 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
       [],
     );
     expect(rows[0]?.["t"]).toBe("text");
+  }, 60_000);
+
+  it("skips a statement reaching app code by a less direct path, and refuses a retype ANALYZE would run it in", async () => {
+    const window = [
+      `UPDATE ${APP}.code_defaults SET v = DEFAULT WHERE id = $1`,
+      `SELECT id FROM ${APP}.code_parent WHERE id = $1`,
+      `SELECT id FROM ${APP}.code_secured_view WHERE id = $1`,
+      `SELECT id FROM ${APP}.code_keyed WHERE id = $1`,
+      `SELECT id FROM ${APP}.code_stats WHERE id = $1`,
+      `SELECT id FROM ${APP}.customers WHERE region = ${APP}.home_region/* now */()`,
+    ].map((query) => ({
+      fingerprint: query,
+      query,
+      calls: 1,
+      totalMs: 1,
+      meanMs: 1,
+      p95EstimateMs: 1,
+      rows: 1,
+    }));
+    const before = await hits();
+    const funnel = newTier1Funnel();
+    await observePostgresWorkload(conn.query, APP, window, funnel);
+    const retype = retypeColumnProposal({
+      schema: APP,
+      table: "code_tags",
+      column: "status",
+      from: "text",
+      labels: LABELS,
+      check: {
+        name: "code_tags_status_check",
+        def: `CHECK ((status = ANY (ARRAY[${LABELS.map((l) => `'${l}'::text`).join(", ")}])))`,
+      },
+      columnDefault: null,
+      reason: "test",
+      evidence: { rowEstimate: 1000, tableBytes: 0, avgWidth: 17, reads: [], writes: [] },
+    });
+    await expect(applyProposal(conn.query, retype)).rejects.toThrow(/calls app code/);
+    expect(funnel.appCode).toBe(window.length);
+    expect((await hits()) - before).toBe(0);
   }, 60_000);
 });

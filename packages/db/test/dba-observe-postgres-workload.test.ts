@@ -515,6 +515,7 @@ describe("namesAppCode", () => {
     { kind: "name", name: "Hot View", rel: null },
     { kind: "call", name: "email", rel: null },
     { kind: "call", name: "Odd Fn", rel: null },
+    { kind: "call", name: "Ëvil", rel: null },
     { kind: "operator", name: "===", rel: "events" },
     { kind: "operator", name: "@@@", rel: null },
     { kind: "other", name: "x" },
@@ -533,6 +534,14 @@ describe("namesAppCode", () => {
     expect(namesAppCode("SELECT id FROM users WHERE email = auth.EMAIL ()", app)).toBe(true);
     expect(namesAppCode('SELECT id FROM users WHERE a = "Odd Fn"($1)', app)).toBe(true);
     expect(namesAppCode("SELECT id FROM users WHERE a = odd_fn($1)", app)).toBe(false);
+  });
+
+  it("matches a call however it is spelled: a comment before `(`, a non-ASCII name, escapes", () => {
+    expect(namesAppCode("SELECT id FROM users WHERE a = auth.email/* x */($1)", app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM users WHERE a = auth.email --x\n($1)", app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM users WHERE a = app.Ëvil()", app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM users WHERE a = app.ëvil()", app)).toBe(false);
+    expect(namesAppCode('SELECT id FROM users WHERE a = U&"\\00cbvil"()', app)).toBe(true);
   });
 
   it("matches an app operator only where it can bind: on a relation with its type, or anywhere when polymorphic", () => {

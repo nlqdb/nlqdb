@@ -35,38 +35,52 @@ export const appCodeIndex = (index: string) => `EXISTS (
   WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid AND d.objid = ${index}
     AND ${APP_REF("d")})`;
 
-// True when an index of the table `rel` does: a table rewrite rebuilds each.
-export const appCodeIndexOn = (rel: string) => `EXISTS (
-  SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = ${rel} AND ${appCodeIndex("i.indexrelid")})`;
+// True when the table `rel` holds app code that rebuilding it or analyzing
+// one column runs per row: a rewrite rebuilds each index, and `ANALYZE`
+// computes every expression statistic whatever columns it is given.
+export const appCodeRebuiltOn = (rel: string) => `(EXISTS (
+  SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = ${rel} AND ${appCodeIndex("i.indexrelid")})
+  OR EXISTS (SELECT 1 FROM pg_catalog.pg_statistic_ext s JOIN pg_catalog.pg_depend d
+    ON d.classid = 'pg_catalog.pg_statistic_ext'::pg_catalog.regclass::pg_catalog.oid AND d.objid = s.oid
+    WHERE s.stxrelid = ${rel} AND ${APP_REF("d")}))`;
 
 const REL = (catalog: string) => `'pg_catalog.${catalog}'::pg_catalog.regclass::pg_catalog.oid`;
 
-// True when the `named` row `n` refers to an immutable function, or an
-// operator backed by one: a default, generated column or CHECK is folded
-// without estimating, which calls only immutable functions on constants.
-const IMMUTABLE_REF = (n: string) => `(
-  (${n}.refclassid = ${REL("pg_proc")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc f
-    WHERE f.oid = ${n}.refobjid AND f.provolatile = 'i'))
-  OR (${n}.refclassid = ${REL("pg_operator")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_operator o
-    JOIN pg_catalog.pg_proc f ON f.oid = o.oprcode WHERE o.oid = ${n}.refobjid AND f.provolatile = 'i')))`;
+// True when the function `f` may run while the planner folds an expression
+// without estimating: an immutable one, or an SQL one of any volatility,
+// which it inlines first, folding any immutable call in its body.
+const FOLDABLE = (f: string) => `(${f}.provolatile = 'i' OR EXISTS (
+    SELECT 1 FROM pg_catalog.pg_language l WHERE l.oid = ${f}.prolang AND l.lanname = 'sql'))`;
 
-// True when the table `c`'s row-level security policies apply to nlqdb's
-// role, as Postgres decides it: enabled, and neither bypassed (superuser,
-// BYPASSRLS) nor waived for the owner. Otherwise planning never reads them.
-const RLS_APPLIES = `c.relrowsecurity
-    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
-      WHERE r.rolname = CURRENT_USER AND (r.rolsuper OR r.rolbypassrls))
-    AND (c.relforcerowsecurity OR NOT pg_catalog.pg_has_role(c.relowner, 'USAGE'))`;
+// True when the `named` row `n` refers to such a function, or an operator
+// backed by one.
+const FOLDED_REF = (n: string) => `(
+  (${n}.refclassid = ${REL("pg_proc")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc f
+    WHERE f.oid = ${n}.refobjid AND ${FOLDABLE("f")}))
+  OR (${n}.refclassid = ${REL("pg_operator")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_operator o
+    JOIN pg_catalog.pg_proc f ON f.oid = o.oprcode WHERE o.oid = ${n}.refobjid AND ${FOLDABLE("f")})))`;
+
+// True when the table `c`'s row-level security policies apply to `role`, as
+// Postgres decides it: enabled, and neither bypassed (superuser, BYPASSRLS)
+// nor waived for the owner. Otherwise planning never reads them.
+const rlsAppliesTo = (role: string) => `c.relrowsecurity
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles b
+      WHERE b.oid = ${role} AND (b.rolsuper OR b.rolbypassrls))
+    AND (c.relforcerowsecurity OR NOT pg_catalog.pg_has_role(${role}, c.relowner, 'USAGE'))`;
+
+const NLQDB_ROLE = "(SELECT u.oid FROM pg_catalog.pg_roles u WHERE u.rolname = CURRENT_USER)";
 
 // The names a statement must not hold for nlqdb to plan it: each app
 // function called (`call`; by bare name too when its first argument is a row,
 // which `t.f` calls), and each relation whose plan would reach app code —
-// through an index (its expression is folded as it loads), a default or
-// generated column calling an immutable one, or a CHECK that does where
-// constraint exclusion reads it (a child's, or any with it `on`),
-// a row-level security policy that applies to nlqdb's role, or a rule; then
-// each view or rule over one of those, and each parent of a partition or
-// child that is one. Triggers aren't planned. And each app
+// through an index or expression statistic (folded as they load), a
+// partitioned table's key (folded as it loads; for its partitions too with
+// constraint exclusion `on`, which reads their bounds), a default or generated column, or a CHECK where
+// constraint exclusion reads it (a child's, or any with it `on`), calling a
+// foldable one, a row-level security policy that applies to the role its
+// rows are read as (nlqdb's; a view's or rule's owner through one), or a
+// rule; then each view or rule over one of those, and each parent of a
+// partition or child that is one. Triggers aren't planned. And each app
 // operator with the relations holding a column of its argument types (a
 // domain's base type counts), or every relation (`rel` null) for a
 // polymorphic one: the planner resolves an operator by its operands' types,
@@ -77,18 +91,33 @@ const RLS_APPLIES = `c.relrowsecurity
 export const APP_CODE_NAMES_SQL = `
 WITH RECURSIVE named AS (
   SELECT d.classid, d.objid, d.refclassid, d.refobjid FROM pg_catalog.pg_depend d WHERE ${APP_REF("d")}
+), secured(base, rel) AS (
+  SELECT p.polrelid, p.polrelid FROM named n JOIN pg_catalog.pg_policy p
+    ON n.classid = ${REL("pg_policy")} AND p.oid = n.objid
+  UNION
+  SELECT t.base, r.ev_class FROM secured t JOIN pg_catalog.pg_depend d
+    ON d.refclassid = ${REL("pg_class")} AND d.refobjid = t.rel AND d.classid = ${REL("pg_rewrite")}
+    JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid
 ), direct AS (
   SELECT i.indrelid AS rel FROM named n JOIN pg_catalog.pg_index i
     ON n.classid = ${REL("pg_class")} AND i.indexrelid = n.objid
+  UNION SELECT s.stxrelid FROM named n JOIN pg_catalog.pg_statistic_ext s
+    ON n.classid = ${REL("pg_statistic_ext")} AND s.oid = n.objid
+  UNION SELECT pt.partrelid FROM named n JOIN pg_catalog.pg_partitioned_table pt
+    ON n.classid = ${REL("pg_class")} AND pt.partrelid = n.objid
+  UNION SELECT c.oid FROM pg_catalog.pg_class c
+    WHERE c.relispartition AND pg_catalog.current_setting('constraint_exclusion') = 'on'
+      AND EXISTS (SELECT 1 FROM pg_catalog.pg_partition_ancestors(c.oid) a JOIN named n
+        ON n.classid = ${REL("pg_class")} AND n.objid = a.relid)
   UNION SELECT a.adrelid FROM named n JOIN pg_catalog.pg_attrdef a
-    ON n.classid = ${REL("pg_attrdef")} AND a.oid = n.objid AND ${IMMUTABLE_REF("n")}
+    ON n.classid = ${REL("pg_attrdef")} AND a.oid = n.objid AND ${FOLDED_REF("n")}
   UNION SELECT k.conrelid FROM named n JOIN pg_catalog.pg_constraint k
-    ON n.classid = ${REL("pg_constraint")} AND k.oid = n.objid AND k.conrelid <> 0 AND ${IMMUTABLE_REF("n")}
+    ON n.classid = ${REL("pg_constraint")} AND k.oid = n.objid AND k.conrelid <> 0 AND ${FOLDED_REF("n")}
     AND (pg_catalog.current_setting('constraint_exclusion') = 'on'
       OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h WHERE h.inhrelid = k.conrelid))
-  UNION SELECT p.polrelid FROM named n JOIN pg_catalog.pg_policy p
-    ON n.classid = ${REL("pg_policy")} AND p.oid = n.objid
-    JOIN pg_catalog.pg_class c ON c.oid = p.polrelid AND ${RLS_APPLIES}
+  UNION SELECT t.rel FROM secured t JOIN pg_catalog.pg_class c ON c.oid = t.base
+    JOIN pg_catalog.pg_class v ON v.oid = t.rel
+    WHERE CASE WHEN t.rel = t.base THEN ${rlsAppliesTo(NLQDB_ROLE)} ELSE ${rlsAppliesTo("v.relowner")} END
   UNION SELECT r.ev_class FROM named n JOIN pg_catalog.pg_rewrite r
     ON n.classid = ${REL("pg_rewrite")} AND r.oid = n.objid
 ), reached(rel) AS (

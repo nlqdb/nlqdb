@@ -165,13 +165,16 @@ const MAX_SELECTIVITY = 0.05;
 // a write without running it.
 const EXPLAINABLE = /^\s*(SELECT|UPDATE|DELETE|WITH)\b/i;
 
-const IDENT = String.raw`(?:[A-Za-z_][\w$]*|"(?:[^"]|"")+")`;
+// Postgres takes any non-ASCII character as an identifier letter.
+const IDENT = String.raw`(?:[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*|"(?:[^"]|"")+")`;
 const IDENTS = new RegExp(IDENT, "g");
 const unquote = (ident: string): string =>
   ident.startsWith('"') ? ident.slice(1, -1).replaceAll('""', '"') : ident;
 
-// An identifier as Postgres folds it: unquoted to lower case.
-const fold = (id: string) => (id.startsWith('"') ? unquote(id) : id.toLowerCase());
+// An identifier as Postgres folds it: unquoted, or only its ASCII letters to
+// lower case (Postgres keeps `Ë`; `toLowerCase` would not).
+const fold = (id: string) =>
+  id.startsWith('"') ? unquote(id) : id.replace(/[A-Z]+/g, (s) => s.toLowerCase());
 
 // Every identifier a statement names, folded: a superset of the relations it
 // reads or writes.
@@ -186,13 +189,18 @@ JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm')`;
 
 const OPERATOR_RUNS = /[+\-*/<>=~!@#%^&|`?]+/g;
-const CALLS = new RegExp(String.raw`(${IDENT})\s*\(`, "g");
+// A comment may stand between a function's name and its `(`; one that follows
+// a name counts as a call.
+const CALLS = new RegExp(String.raw`(${IDENT})\s*(?:\(|/\*|--)`, "g");
+// `U&"…"` spells an identifier in escapes; a statement holding one is not planned.
+const UNICODE_IDENT = /U&"/i;
 
 // Whether planning `sql` could run app code (`dba-app-code.ts`): it names one
 // of `app`'s names, calls one of its functions, or holds one of its operators
 // within a run of operator characters and names a relation that operator
 // binds on. Comments and literals read as text, so they can only skip more.
 export function namesAppCode(sql: string, app: AppCodeNames): boolean {
+  if (UNICODE_IDENT.test(sql)) return true;
   const named = new Set(namedRelations(sql));
   if ([...named].some((id) => app.names.has(id))) return true;
   if ([...sql.matchAll(CALLS)].some(([, id = ""]) => app.calls.has(fold(id)))) return true;

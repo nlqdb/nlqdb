@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appCodeIndexOn } from "../src/dba-app-code.ts";
+import { appCodeRebuiltOn } from "../src/dba-app-code.ts";
 import {
   applyProposal,
   autovacuumProposal,
@@ -340,11 +340,11 @@ describe("retypeColumnProposal", () => {
     const p = retype([]);
     expect(p.to).toMatch(/^nlqdb_orders_status_[0-9a-f]{8}$/);
     const to = `"app"."${p.to}"`;
-    // Each way first refuses a table whose index calls app code, under the lock.
+    // Each way first refuses a table whose index or statistic calls app code, under the lock.
     const guard = [
       `LOCK TABLE "app"."orders" IN ACCESS EXCLUSIVE MODE;`,
-      `IF ${appCodeIndexOn(`'"app"."orders"'::pg_catalog.regclass::pg_catalog.oid`)} THEN`,
-      "RAISE EXCEPTION USING MESSAGE = 'app.orders has an index that calls app code, which its rewrite would run on every row; not retyped';",
+      `IF ${appCodeRebuiltOn(`'"app"."orders"'::pg_catalog.regclass::pg_catalog.oid`)} THEN`,
+      "RAISE EXCEPTION USING MESSAGE = 'app.orders has an index or statistic that calls app code, which its rewrite or ANALYZE would run on every row; not retyped';",
       "END IF;",
     ];
     expect(p.ddl).toBe(
