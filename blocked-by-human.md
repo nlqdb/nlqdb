@@ -74,6 +74,10 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
 - **Re-read 12-23 (run 360, 1,037.7 h after the apply):** 23,678 calls
   since, mean 2.476 ms, **p95 est. 18.646 ms** — still keep (3.5× under
   65.214 ms), but the 33× of 11-19 has not held.
+- **Re-read 12-26 (CI, 1,122.1 h):** 25,481 calls since, p95 est.
+  20.222 ms cumulative; diffed from the 12-24 read, the last 932 calls ran
+  **mean 8.81 ms, p95 est. ≈ 41 ms** (before: 7.706 / 65.214 ms) — the
+  gain is fading; `ROADMAP.md` § 0 now reads each window.
 
 ## Confirm the playbook starts before the spike call
 
@@ -102,6 +106,9 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   each on its table's fingerprints and reverts on a read regression (drop:
   rebuilt from its stored definition; tune: `RESET`) — proven on synthetic
   Postgres, runs 355–356 and 361–362.
+- **12-26 (CI):** the tune is no longer proposed — the table fell under
+  the trigger (0 of 16 lag); the drop still is. Until a tune recurs, (a)
+  applies the drop only and (b) has nothing to apply.
 - **Ask:** recommended (a) — two kinds, real-DB proof · KPI B on a real DB ·
   small gains; replica scans unseen · stay read-only. The revert covers a
   missed read. Options: (a) allow both, CI applies and judges them; (b) the
@@ -135,7 +142,7 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   workload changes; the spike's index is kept (33× p95 est. at 227.9 h).
   Run 359: rateme12 has 0 valid unused-index drops (option c yields
   nothing), but Tier 1 proposed its first missing index (24 h, a 3-call
-  text, 37,573 rows read per run) — watch whether it persists.
+  text, 37,573 rows read per run); it did not persist (CI 12-26: 0).
 - **Ask:** recommended (a) — gate stuck on rateme12 · spike delta already
   measured · one DB, Postgres only · wait, or new kind. Options: (a) recruit
   when the spike passes; (b) keep the rateme12 gate and wait; (c) gate on a

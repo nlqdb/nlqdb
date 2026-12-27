@@ -1,76 +1,75 @@
-# Weekly review — 2026-12-20
+# Weekly review — 2026-12-27
 
 Current-state audit of `/daily` (≤ 4 KB, overwritten weekly). Window
-12-13 → 12-19: runs 342–354 (#1356, #1357–#1366, #1370, #1371), the
-founder's #1367 and bot bumps #1368–#1369. Focus set: **playbook kind 1 —
-unused-index drops kept on a synthetic DB, 0 → 1.**
+12-20 → 12-26: runs 355–366 (#1373–#1383, #1386), bot bumps #1384–#1385.
+Focus set: **the spike's kept index read on its latest window, 0 → 1.**
 
-## Worst: row 12 breached its floor (check 1)
+## Worst: the spike's gain is fading behind a cumulative read (checks 1, 5)
 
-`cf-quota.ts`, re-run today: 12-14→12-20 **45 × 5xx of 6,010 = 0.75 %**
-(last week 0.20–0.25 %); 12-17 alone 41 / 1,154 — a scanner's magic-link
-bursts. Answered in-week: Resend 429s now answer 429 (#1366) and the
-per-email cap holds a burst at 3 (#1370); 12-17 rolls off 12-24. Residual:
-12-18 2, 12-19 1 (0.10 %, at the floor) — walker `/v1/ask` 502s. p95 better
-(0.86–3.01 s/day vs 1.03–5.49 s). D1 cap: **12-19 closed 5.92 M = 118 %**
-(`successful` 2.67 M), the third breach since 12-02; mailbox #1, 32 d.
-Engine KPIs A–C flat a fourth week. GSC 28 d: 1,624 impr (1,461), 15 clicks
-(9), pos 27.0; **10 of 15 clicks land on `/security/hall-of-fame/`**, so
-goal-relevant clicks are ~5. DR4 0.0.
+Row 16 and CI's `spike-attach` job read the index's fingerprint since the
+11-09 apply: 12-26 "p95 est. 20.2 ms, keep". Diffing the last three
+reads (calls, mean, σ = (p95 − mean)/1.65): 12-23→12-24, 871 calls, mean
+5.35 ms, p95 est. ≈ 28 ms; **12-24→12-26, 932 calls, mean 8.81 ms, p95 est.
+≈ 41 ms** — against 7.706 / 65.2 ms before. The mean is back above the
+pre-index level, and mailbox #3 asks the founder to call pass on "33×".
+`GLOBAL-043` reads Tier 1 by snapshot-and-diff; this PR adds the fix-first
+box (`ROADMAP.md` § 0), the `daily.md` Gates line and the 12-26 re-read in
+the mailbox. Ops: row 12 5xx 0.12 % (0.75 % last week; floor < 0.1 %);
+row 13 p95 1.11–1.90 s/day (0.86–3.01), every day over 1.0 s; row 14a D1
+cap breached 12-21 (108 %) and 12-23 (104 %), other projects (mailbox #1,
+39 d). GSC 28 d 1,775 impr (1,624), 16 clicks (15); DR4 0.0.
 
-## Monoculture: nine nulls beside an open engine box (checks 2, 6)
+## Monoculture: twelve playbook runs, zero real applies (check 2)
 
-Levers: #1356 (last week's focus, done the same day), #1365 CI red, #1366,
-#1370. Nine runs nulled with "1b, deletion and playbook wait on the
-founder" (#1371). Nothing gates the playbook: `GLOBAL-043` item 10 gates
-only deletion, and step 2 skips a human-blocked box to the next. rateme12
-has no missing index, so a new proposal kind is its only agent path to
-KPI B > 0. This PR un-gates `ROADMAP.md` § 3, specifies kind 1 and makes
-it the focus; the reading is filed for veto (mailbox "Confirm the playbook
-starts before the spike call"), reversible in one line.
+11 of 12 runs built playbook kinds 1–3; run 366 was fix-first; 0 nulls
+(9 last week). Synthetic KPI B per kind moved 0 → 1 three times (#1373,
+#1375, #1379, #1382) and KPI C held 100 %. Real KPI B is still 0: the
+spike's drop (and a tune that was gone by 12-26) wait on mailbox #5;
+rateme12 has 0 drops and its run-359 Tier 1 proposal did not persist.
+Consecutive sequence steps, so rule 7 stays suspended; the real number
+needs an honest instrument first, hence the focus.
 
 ## Delta integrity (check 5): held
 
 | Claim | Re-run today |
 |---|---|
-| Burst to one address sends 10 → 3 (#1370) | `vitest -t "concurrent burst"`: pass, asserts 3 sends |
-| Resend 429 → 429, not 500 (#1366) | `magic-link-send-error.test.ts`: 2/2 |
-| `tools/eval` red → green (#1365) | `bun test`: 352/352, 10.5 s |
-| cf-quota prints 5xx, p50/p95 (#1356) | ran: per-day rows + window line |
-
-#1366's "7-day 0.70 → 0.19 %" is a replay on 12-17's traffic, labelled so;
-the live window still reads 0.75 % until 12-24.
+| App-planted code run 22,492 → 0 (#1386) | `dba-search-path.pg.test.ts`, local PG 16: 2/2 |
+| Retype judge wrong verdicts 11 → 0 (#1383) | `dba-retype-judge.pg.test.ts`: "81 statements, 0 wrong", 10/10 |
+| D1 drops via the jobs, rows written 3 → 2 (#1376) | `attach.d1.test.ts`: prints 3 → 2, 8/8 |
+| Spike drop proposed (#1378) | CI 12-26: still 1 proposed |
+| Spike tune proposed (#1381) | CI 12-26: 0 — true then, gone now |
 
 ## Inert output (check 3)
 
-Null PRs remain scorecard-only, but their reads found the week's real
-levers (run 350's magic-link 500s → runs 352–353; run 354 the D1 breach),
-so they stay. Rows 14a / 14b list every day since 11-12 — a changelog in a
-current-state file, flagged four weeks. Fix: `daily.md` step 1 now keeps the ops rows to
-`cf-quota.ts`'s 7 days; the next run trims them.
+Rows 14a/14b now keep `cf-quota.ts`'s 7 days (last week's fix held). Row
+22 and the KPI B cell still accrete run-by-run history (~2 KB each); next
+`/daily` step 1 trims to current state.
 
 ## Dark metrics (check 4)
 
-Row 15 (E2E 0.67): sdk, mcp and examples passed 12-19 on #1369's bump
-(live jobs skipped); opencheck stays dark (costs money). Rows 8–9 dark
-(rule 8); rows 4–5 N = 0 until builders; row 16 waits on mailbox #3 (37 d).
+Rows 8–9 dark (rule 8). Rows 4–5 N = 0 until builders. Row 15 0.70,
+opencheck dark (costs money). Row 16 waits on mailbox #3 (44 d). Row 20
+reads 12-19; stale a week, agent-fixable on the next read.
 
 ## Prompt drift (check 6)
 
 Every `GLOBAL`/`SK` ID, link and path in `daily.md` and `weekly.md`
-resolves (scripted). #1367's step-3 removal left no dangling reference.
+resolves (scripted). One gap: `daily.md`'s Gates line asked for "the
+measured delta" with no window, so runs read cumulative counters,
+against `GLOBAL-043`'s snapshot-and-diff. Fixed in one line.
 
 ## README roadmap (check 7)
 
-Markers hold: attach loop, spike and rateme12 `~`, playbook `◯` until kind
-1 ships. No change.
+Spike line now carries the fading window; rateme12's "first missing index"
+is corrected to 0; playbook adds retypes (synthetic) and the spike tune
+gone 12-26. Markers unchanged (`~`).
 
 ## Free-model roster (check 8)
 
-Chain unchanged: groq `qwen/qwen3.8-27b` → gemini → cerebras `gpt-oss-120b`
-→ groq `gpt-oss-120b` → workers-ai → openrouter → mistral. Today's search
-([OpenRouter](https://openrouter.ai/blog/tutorials/free-llm-apis-compared/),
+Chain unchanged: groq `qwen/qwen3.8-27b` → gemini (`gemini-3.8-flash`) →
+cerebras `gpt-oss-120b` → groq `gpt-oss-120b` → workers-ai → openrouter →
+mistral. Search ([OpenRouter](https://openrouter.ai/blog/tutorials/free-llm-apis-compared/),
 [awesome-freellm-apis](https://github.com/open-free-llm-api/awesome-freellm-apis),
 [wetheflywheel](https://wetheflywheel.com/en/ai-model-access/free-llm-api-tiers-2026/))
-names nothing renewable and stronger; NVIDIA NIM, whose key exists, stays
-parked as a finite credit pool (`SK-LLM-028`). No mailbox bullet.
+names Gemini 3.5–3.7 Flash, Groq Llama 3.3 70B and Cerebras as top free
+tiers; nothing stronger than the roster. No mailbox bullet.
