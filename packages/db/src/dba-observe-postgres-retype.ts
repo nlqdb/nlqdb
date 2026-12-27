@@ -22,9 +22,10 @@
 //   parameter case below. A PL/pgSQL body is neither a statement of the
 //   window nor a dependency Postgres records, so one that treats it as text
 //   goes unseen;
-// - no index or expression statistic of its table calls app code
-//   (`dba-app-code.ts`): the rewrite rebuilds each index and `ANALYZE`
-//   computes each statistic, running it on every row;
+// - no index or expression statistic of its table, nor constraint on the
+//   column, calls app code (`dba-app-code.ts`): the rewrite rebuilds each
+//   index and rechecks each such constraint, and `ANALYZE` computes each
+//   statistic, running it on every row;
 // - its label is at least `MIN_AVG_WIDTH` bytes on average (`pg_stats`), so
 //   the 4-byte enum saves something; and its table is at most
 //   `MAX_TABLE_BYTES`, since the retype rewrites it under an ACCESS EXCLUSIVE

@@ -6,6 +6,12 @@
 // planner folds an immutable or stable call on constants (`WHERE x = app.g()`)
 // and evaluates an operator against a column's most common values while it
 // estimates. Rebuilding an index runs its expression and predicate on every row.
+//
+// Known limits. Over: a table whose index or statistic calls app code is
+// skipped even where only a column feeds the call, which never folds. Under:
+// an index on a composite or array column compares fields by their types'
+// default operator classes, and one a superuser created outside an extension
+// goes unseen.
 
 // True when the `pg_depend` row `d` points at app code.
 const APP_REF = (d: string) => `(
@@ -29,11 +35,20 @@ function notExtension(classid: string, objid: string): string {
 }
 
 // True when the index `index` (an oid expression) calls app code in its
-// expression, predicate or operator class, which building it runs on every row.
-export const appCodeIndex = (index: string) => `EXISTS (
+// expression, predicate or operator class, or keys a type that does (a range's
+// `subtype_diff`, which GiST runs; a multirange's or a domain's range counts),
+// which building it runs on every row.
+export const appCodeIndex = (index: string) => `(EXISTS (
   SELECT 1 FROM pg_catalog.pg_depend d
   WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid AND d.objid = ${index}
-    AND ${APP_REF("d")})`;
+    AND ${APP_REF("d")})
+  OR EXISTS (SELECT 1 FROM pg_catalog.pg_index xi JOIN pg_catalog.pg_attribute xa
+      ON xa.attrelid = xi.indexrelid OR (xa.attrelid = xi.indrelid AND xa.attnum = ANY (xi.indkey::pg_catalog.int2[]))
+    JOIN pg_catalog.pg_type xt ON xt.oid = xa.atttypid
+    JOIN pg_catalog.pg_depend xd ON xd.classid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid
+      AND xd.objid IN (xt.oid, xt.typbasetype,
+        (SELECT xr.rngtypid FROM pg_catalog.pg_range xr WHERE xr.rngmultitypid IN (xt.oid, xt.typbasetype)))
+    WHERE xi.indexrelid = ${index} AND ${APP_REF("xd")}))`;
 
 // True when the table `rel` holds app code that retyping its column `attnum`
 // and analyzing it runs per row: the rewrite rebuilds each index and

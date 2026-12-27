@@ -117,6 +117,18 @@ CREATE TABLE ${APP}.code_checked (
   status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})) CHECK (${APP}.any_ok(status))
 );
 INSERT INTO ${APP}.code_checked SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;
+-- And it rebuilds a GiST index on a range type, running its subtype_diff.
+CREATE FUNCTION ${APP}.gap(float8, float8) RETURNS float8 LANGUAGE plpgsql IMMUTABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 - $2; END $$;
+CREATE TYPE ${APP}.span AS RANGE (subtype = float8, subtype_diff = ${APP}.gap);
+CREATE TABLE ${APP}.code_spans (
+  id bigint,
+  status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})),
+  s ${APP}.span
+);
+INSERT INTO ${APP}.code_spans
+  SELECT g, ${`'${LABELS[0]}'`}, ${APP}.span(g, g + 1) FROM generate_series(1, 1000) g;
+CREATE INDEX code_spans_s_idx ON ${APP}.code_spans USING gist (s);
 `;
 
 describe.skipIf(!url)("the DBA loop never runs the app's functions as its role", () => {
@@ -244,6 +256,7 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
     await expect(applyProposal(conn.query, retype("code_checked"))).rejects.toThrow(
       /calls app code/,
     );
+    await expect(applyProposal(conn.query, retype("code_spans"))).rejects.toThrow(/calls app code/);
     expect(funnel.appCode).toBe(window.length);
     expect((await hits()) - before).toBe(0);
   }, 60_000);
