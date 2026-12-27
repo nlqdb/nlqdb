@@ -314,7 +314,7 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
 
   // Each in a transaction that rolls back: the cast check reads the whole
   // database, which the other Postgres test files share.
-  it("refuses a retype when an app cast, an app-installed extension's member or a CHECK's SQL text could run", async () => {
+  it("refuses a retype when an app cast, an app-installed extension's member, an app overload or a CHECK's SQL text could run", async () => {
     const retype = (table: string) =>
       retypeColumnProposal({
         schema: APP,
@@ -372,6 +372,25 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
          );
          INSERT INTO ${APP}.code_owned SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;`,
         "code_owned",
+      ),
+    ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
+    // A CHECK calling a superuser-owned extension function on the column, and
+    // an app overload the rewrite re-resolves it to once the column is an enum.
+    expect(
+      await rolledBack(
+        `DO $$ BEGIN EXECUTE pg_catalog.format('GRANT CREATE ON DATABASE %I TO ${APP}_owner', pg_catalog.current_database()); END $$;
+         SET LOCAL ROLE ${APP}_owner;
+         CREATE EXTENSION fuzzystrmatch SCHEMA ${APP};
+         CREATE FUNCTION ${APP}.soundex(anyenum) RETURNS text LANGUAGE plpgsql IMMUTABLE
+           AS $f$ BEGIN PERFORM ${APP}.trap_hit(); RETURN ''; END $f$;
+         RESET ROLE;
+         CREATE TABLE ${APP}.code_overload (
+           id bigint,
+           status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")}))
+             CHECK (${APP}.soundex(status) IS NOT NULL)
+         );
+         INSERT INTO ${APP}.code_overload SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;`,
+        "code_overload",
       ),
     ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
     // A CHECK calling only built-ins, one of which runs SQL text that calls an app function.

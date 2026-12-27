@@ -57,7 +57,7 @@ JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_stat_all_indexes s ON s.indexrelid = i.indexrelid
 WHERE n.nspname = $1 AND c.relkind = 'r' AND NOT c.relispartition
   AND i.indisvalid AND i.indisready AND i.indexprs IS NULL
-  AND ${vettedCodeOnly("c.oid", "i.indexrelid")}
+  AND ${vettedCodeOnly("c.oid", { index: "i.indexrelid" })}
   AND NOT i.indisclustered AND ic.reltablespace = 0
   AND NOT i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = i.indexrelid)

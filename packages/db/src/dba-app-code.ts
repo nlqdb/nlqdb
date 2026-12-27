@@ -76,8 +76,14 @@ function notExtension(classid: string, objid: string): string {
 // objects are pinned, so `pg_depend` records only the rest — and a CHECK may
 // call a built-in that runs SQL text (`query_to_xml('select app.f()', …)`) or
 // reads a view (`table_to_xml`), so each function a CHECK calls must be
-// immutable (an index's and a statistic's already are).
-export const vettedCodeOnly = (rel: string, index?: string) => {
+// immutable (an index's and a statistic's already are). With `column`, the
+// one a retype rewrites, no object it re-parses (one depending on the column)
+// calls a function or operator outside `pg_catalog`: one there is printed
+// schema-qualified and re-resolved by the column's new type, so an app
+// overload (`app.soundex(anyenum)` beside an extension's `app.soundex(text)`)
+// binds, while the pinned path resolves a bare name in `pg_catalog` alone.
+export const vettedCodeOnly = (rel: string, scope: { index: string } | { column: string }) => {
+  const index = "index" in scope ? scope.index : undefined;
   const objects = index
     ? `vd.classid = ${REL("pg_class")} AND vd.objid = ${index}`
     : `(vd.classid = ${REL("pg_class")} AND vd.objid IN (SELECT vi.indexrelid FROM pg_catalog.pg_index vi WHERE vi.indrelid = ${rel}))
@@ -93,7 +99,14 @@ export const vettedCodeOnly = (rel: string, index?: string) => {
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint vk
     CROSS JOIN LATERAL pg_catalog.regexp_matches(vk.conbin::pg_catalog.text, ':(?:op)?funcid (\\d+)', 'g') vm
     JOIN pg_catalog.pg_proc vf ON vf.oid = vm[1]::pg_catalog.oid
-    WHERE vk.conrelid = ${rel} AND vf.provolatile <> 'i') AND `;
+    WHERE vk.conrelid = ${rel} AND vf.provolatile <> 'i')
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend vr JOIN pg_catalog.pg_depend vd
+      ON vd.classid = vr.classid AND vd.objid = vr.objid
+    WHERE vr.refclassid = ${REL("pg_class")} AND vr.refobjid = ${rel} AND vr.refobjsubid = ${"column" in scope ? scope.column : "NULL"}
+      AND ((vd.refclassid = ${REL("pg_proc")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc vo
+          WHERE vo.oid = vd.refobjid AND ${userNamespace("vo.pronamespace")}))
+        OR (vd.refclassid = ${REL("pg_operator")} AND EXISTS (SELECT 1 FROM pg_catalog.pg_operator vo
+          WHERE vo.oid = vd.refobjid AND ${userNamespace("vo.oprnamespace")})))) AND `;
   return `(${children}NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_attribute va
   WHERE va.attrelid = ${rel} AND va.attnum > 0 AND NOT va.attisdropped ${columns} AND NOT ${vettedType("va.atttypid")}
