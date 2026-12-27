@@ -71,7 +71,8 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   unblocks the ROADMAP's spike `/blog` post. Options: (a) **pass** — p95
   est. 65.2 → 20.2 ms cumulative (3.2×), ≈ 41 ms last window; (b) **fail**
   — evidence kept, nothing deleted; (c) **wait** for `ROADMAP.md` § 0's
-  windowed read, then call. Reply in chat; the agent records it in [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
+  windowed read, then call. Reply in chat; the agent records it in
+  [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
 - **Re-read 12-23 (run 360, 1,037.7 h after the apply):** 23,678 calls
   since, mean 2.476 ms, **p95 est. 18.646 ms** — still keep (3.5× under
   65.214 ms), but the 33× of 11-19 has not held.
@@ -140,7 +141,8 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   KPI B > 0. Run 294 made Tier 1 plan its joins and subqueries: 0 proposals
   — its heaviest texts (24 h and 7 d) already plan through indexes; the rest
   is whole-table counts and aggregates. So no index applies there until its
-  workload changes; the spike's index is kept (3.2× p95 est. cumulative at 1,122 h, fading).
+  workload changes; the spike's index is kept (3.2× p95 est. cumulative at
+  1,122 h, fading).
   Run 359: rateme12 has 0 valid unused-index drops (option c yields
   nothing), but Tier 1 proposed its first missing index (24 h, a 3-call
   text, 37,573 rows read per run); it did not persist (CI 12-26: 0).
