@@ -324,13 +324,16 @@ export function retypeColumnProposal(
     ...setDefault(columnDefault?.expr ?? ""),
     `ADD CONSTRAINT ${quoteIdent(check.name)} ${check.def}`,
   ];
-  // The rewrite rebuilds every index of the table and `ANALYZE` every
-  // expression statistic, running any app code in one on each row
-  // (`dba-app-code.ts`): refused under the lock the rewrite takes anyway.
+  // The rewrite rebuilds every index of the table and rechecks the column's
+  // constraints, and `ANALYZE` computes every expression statistic, running
+  // any app code in one on each row (`dba-app-code.ts`): refused under the
+  // lock the rewrite takes anyway.
+  const oid = `${sqlLiteral(table)}::pg_catalog.regclass::pg_catalog.oid`;
+  const attnum = `(SELECT a.attnum FROM pg_catalog.pg_attribute a WHERE a.attrelid = ${oid} AND a.attname = ${sqlLiteral(p.column)})`;
   const guard = [
     `LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE;`,
-    `IF ${appCodeRebuiltOn(`${sqlLiteral(table)}::pg_catalog.regclass::pg_catalog.oid`)} THEN`,
-    `RAISE EXCEPTION USING MESSAGE = ${sqlLiteral(`${p.schema}.${p.table} has an index or statistic that calls app code, which its rewrite or ANALYZE would run on every row; not retyped`)};`,
+    `IF ${appCodeRebuiltOn(oid, attnum)} THEN`,
+    `RAISE EXCEPTION USING MESSAGE = ${sqlLiteral(`${p.schema}.${p.table} has an index, statistic or constraint that calls app code, which its rewrite or ANALYZE would run on every row; not retyped`)};`,
     "END IF;",
   ];
   return {

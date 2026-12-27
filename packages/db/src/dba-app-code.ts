@@ -35,14 +35,18 @@ export const appCodeIndex = (index: string) => `EXISTS (
   WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid AND d.objid = ${index}
     AND ${APP_REF("d")})`;
 
-// True when the table `rel` holds app code that rebuilding it or analyzing
-// one column runs per row: a rewrite rebuilds each index, and `ANALYZE`
-// computes every expression statistic whatever columns it is given.
-export const appCodeRebuiltOn = (rel: string) => `(EXISTS (
+// True when the table `rel` holds app code that retyping its column `attnum`
+// and analyzing it runs per row: the rewrite rebuilds each index and
+// rechecks each constraint on that column, and `ANALYZE` computes every
+// expression statistic whatever columns it is given.
+export const appCodeRebuiltOn = (rel: string, attnum: string) => `(EXISTS (
   SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = ${rel} AND ${appCodeIndex("i.indexrelid")})
   OR EXISTS (SELECT 1 FROM pg_catalog.pg_statistic_ext s JOIN pg_catalog.pg_depend d
     ON d.classid = 'pg_catalog.pg_statistic_ext'::pg_catalog.regclass::pg_catalog.oid AND d.objid = s.oid
-    WHERE s.stxrelid = ${rel} AND ${APP_REF("d")}))`;
+    WHERE s.stxrelid = ${rel} AND ${APP_REF("d")})
+  OR EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_depend d
+    ON d.classid = 'pg_catalog.pg_constraint'::pg_catalog.regclass::pg_catalog.oid AND d.objid = k.oid
+    WHERE k.conrelid = ${rel} AND ${attnum} = ANY (k.conkey) AND ${APP_REF("d")}))`;
 
 const REL = (catalog: string) => `'pg_catalog.${catalog}'::pg_catalog.regclass::pg_catalog.oid`;
 
@@ -79,8 +83,9 @@ const NLQDB_ROLE = "(SELECT u.oid FROM pg_catalog.pg_roles u WHERE u.rolname = C
 // constraint exclusion reads it (a child's, or any with it `on`), calling a
 // foldable one, a row-level security policy that applies to the role its
 // rows are read as (nlqdb's; a view's or rule's owner through one), or a
-// rule; then each view or rule over one of those, and each parent of a
-// partition or child that is one. Triggers aren't planned. And each app
+// rule; then each view or rule over one of those, each parent of a
+// partition or child that is one, and each table with row-level security
+// whose policy reads one (whoever its policies apply to, unlike above). Triggers aren't planned. And each app
 // operator with the relations holding a column of its argument types (a
 // domain's base type counts), or every relation (`rel` null) for a
 // polymorphic one: the planner resolves an operator by its operands' types,
@@ -129,6 +134,11 @@ WITH RECURSIVE named AS (
     WHERE d.refclassid = ${REL("pg_class")} AND d.refobjid = t.rel
     UNION ALL
     SELECT h.inhparent FROM pg_catalog.pg_inherits h WHERE h.inhrelid = t.rel
+    UNION ALL
+    SELECT p.polrelid FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_policy p
+      ON d.classid = ${REL("pg_policy")} AND p.oid = d.objid
+      JOIN pg_catalog.pg_class c ON c.oid = p.polrelid AND c.relrowsecurity
+    WHERE d.refclassid = ${REL("pg_class")} AND d.refobjid = t.rel
   ) up
 )
 SELECT 'name' AS kind, c.relname::pg_catalog.text AS name, NULL::pg_catalog.text AS rel

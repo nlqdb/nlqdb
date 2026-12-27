@@ -172,9 +172,22 @@ const unquote = (ident: string): string =>
   ident.startsWith('"') ? ident.slice(1, -1).replaceAll('""', '"') : ident;
 
 // An identifier as Postgres folds it: unquoted, or only its ASCII letters to
-// lower case (Postgres keeps `Ë`; `toLowerCase` would not).
+// lower case (Postgres keeps `Ë`; `toLowerCase` would not), then cut to the
+// 63 bytes it keeps of a longer one (whole characters), which still resolves.
 const fold = (id: string) =>
-  id.startsWith('"') ? unquote(id) : id.replace(/[A-Z]+/g, (s) => s.toLowerCase());
+  truncate(id.startsWith('"') ? unquote(id) : id.replace(/[A-Z]+/g, (s) => s.toLowerCase()));
+const utf8 = new TextEncoder();
+function truncate(name: string): string {
+  if (utf8.encode(name).length <= 63) return name;
+  let bytes = 0;
+  let cut = "";
+  for (const ch of name) {
+    bytes += utf8.encode(ch).length;
+    if (bytes > 63) break;
+    cut += ch;
+  }
+  return cut;
+}
 
 // Every identifier a statement names, folded: a superset of the relations it
 // reads or writes.

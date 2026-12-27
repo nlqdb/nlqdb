@@ -26,6 +26,8 @@ import { type ByoPostgresConnection, openByoPostgres } from "../src/postgres-byo
 const url = process.env["PG_TEST_URL"];
 const APP = "code_app";
 const LABELS = ["pending_payment", "payment_received", "shipped_to_customer"];
+// Longer than the 63 bytes Postgres keeps of a name, which still resolves.
+const LONG_FN = `home_region_${"x".repeat(60)}`;
 
 const SEED = `
 SELECT pg_advisory_xact_lock(hashtext('nlqdb_test_pg_stat_statements'));
@@ -72,7 +74,8 @@ ANALYZE ${APP}.customers, ${APP}.orders, ${APP}.code_events;
 -- App code planning does run, by less direct paths: an SQL function inlined
 -- into a default or a child's CHECK, a policy applying to a view's owner (the
 -- test's role is a superuser, whom it would not), a partition key, an
--- expression statistic.
+-- expression statistic, a policy reading a view that calls one, a call by a
+-- name Postgres truncates.
 CREATE FUNCTION ${APP}.pick() RETURNS int LANGUAGE sql VOLATILE AS 'SELECT ${APP}.home_region()';
 CREATE FUNCTION ${APP}.fits(bigint) RETURNS bool LANGUAGE sql STABLE AS 'SELECT $1 > ${APP}.home_region()';
 CREATE TABLE ${APP}.code_defaults (id bigint, v int DEFAULT ${APP}.pick());
@@ -100,6 +103,20 @@ CREATE TABLE ${APP}.code_tags (
 );
 INSERT INTO ${APP}.code_tags SELECT g, ${`'${LABELS[0]}'`}, 'n' || g FROM generate_series(1, 1000) g;
 CREATE STATISTICS ${APP}.code_tags_note ON (${APP}.norm(note)) FROM ${APP}.code_tags;
+CREATE TABLE ${APP}.code_scoped (id bigint, region int);
+ALTER TABLE ${APP}.code_scoped ENABLE ROW LEVEL SECURITY;
+CREATE POLICY code_scoped_home ON ${APP}.code_scoped
+  USING (region IN (SELECT region FROM ${APP}.home_customers));
+CREATE FUNCTION ${APP}.${LONG_FN}() RETURNS int LANGUAGE plpgsql IMMUTABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN 7; END $$;
+-- A retype's rewrite rechecks a constraint on its column.
+CREATE FUNCTION ${APP}.any_ok(anyelement) RETURNS bool LANGUAGE plpgsql IMMUTABLE
+  AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN true; END $$;
+CREATE TABLE ${APP}.code_checked (
+  id bigint,
+  status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})) CHECK (${APP}.any_ok(status))
+);
+INSERT INTO ${APP}.code_checked SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;
 `;
 
 describe.skipIf(!url)("the DBA loop never runs the app's functions as its role", () => {
@@ -186,7 +203,7 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
     expect(rows[0]?.["t"]).toBe("text");
   }, 60_000);
 
-  it("skips a statement reaching app code by a less direct path, and refuses a retype ANALYZE would run it in", async () => {
+  it("skips a statement reaching app code by a less direct path, and refuses a retype whose ANALYZE or rewrite would run it", async () => {
     const window = [
       `UPDATE ${APP}.code_defaults SET v = DEFAULT WHERE id = $1`,
       `SELECT id FROM ${APP}.code_parent WHERE id = $1`,
@@ -194,6 +211,8 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
       `SELECT id FROM ${APP}.code_keyed WHERE id = $1`,
       `SELECT id FROM ${APP}.code_stats WHERE id = $1`,
       `SELECT id FROM ${APP}.customers WHERE region = ${APP}.home_region/* now */()`,
+      `SELECT id FROM ${APP}.code_scoped WHERE id = $1`,
+      `SELECT id FROM ${APP}.customers WHERE region = ${APP}.${LONG_FN}()`,
     ].map((query) => ({
       fingerprint: query,
       query,
@@ -206,21 +225,25 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
     const before = await hits();
     const funnel = newTier1Funnel();
     await observePostgresWorkload(conn.query, APP, window, funnel);
-    const retype = retypeColumnProposal({
-      schema: APP,
-      table: "code_tags",
-      column: "status",
-      from: "text",
-      labels: LABELS,
-      check: {
-        name: "code_tags_status_check",
-        def: `CHECK ((status = ANY (ARRAY[${LABELS.map((l) => `'${l}'::text`).join(", ")}])))`,
-      },
-      columnDefault: null,
-      reason: "test",
-      evidence: { rowEstimate: 1000, tableBytes: 0, avgWidth: 17, reads: [], writes: [] },
-    });
-    await expect(applyProposal(conn.query, retype)).rejects.toThrow(/calls app code/);
+    const retype = (table: string) =>
+      retypeColumnProposal({
+        schema: APP,
+        table,
+        column: "status",
+        from: "text",
+        labels: LABELS,
+        check: {
+          name: `${table}_status_check`,
+          def: `CHECK ((status = ANY (ARRAY[${LABELS.map((l) => `'${l}'::text`).join(", ")}])))`,
+        },
+        columnDefault: null,
+        reason: "test",
+        evidence: { rowEstimate: 1000, tableBytes: 0, avgWidth: 17, reads: [], writes: [] },
+      });
+    await expect(applyProposal(conn.query, retype("code_tags"))).rejects.toThrow(/calls app code/);
+    await expect(applyProposal(conn.query, retype("code_checked"))).rejects.toThrow(
+      /calls app code/,
+    );
     expect(funnel.appCode).toBe(window.length);
     expect((await hits()) - before).toBe(0);
   }, 60_000);

@@ -516,6 +516,7 @@ describe("namesAppCode", () => {
     { kind: "call", name: "email", rel: null },
     { kind: "call", name: "Odd Fn", rel: null },
     { kind: "call", name: "Ëvil", rel: null },
+    { kind: "call", name: `f${"ë".repeat(31)}`, rel: null },
     { kind: "operator", name: "===", rel: "events" },
     { kind: "operator", name: "@@@", rel: null },
     { kind: "other", name: "x" },
@@ -542,6 +543,8 @@ describe("namesAppCode", () => {
     expect(namesAppCode("SELECT id FROM users WHERE a = app.Ëvil()", app)).toBe(true);
     expect(namesAppCode("SELECT id FROM users WHERE a = app.ëvil()", app)).toBe(false);
     expect(namesAppCode('SELECT id FROM users WHERE a = U&"\\00cbvil"()', app)).toBe(true);
+    // Postgres keeps 63 bytes of a name, whole characters: `f` and 31 two-byte `ë`.
+    expect(namesAppCode(`SELECT 1 FROM users WHERE a = app.F${"ë".repeat(40)}()`, app)).toBe(true);
   });
 
   it("matches an app operator only where it can bind: on a relation with its type, or anywhere when polymorphic", () => {

@@ -85,7 +85,7 @@ WHERE n.nspname = $1 AND k.contype = 'c' AND k.convalidated AND pg_catalog.cardi
   AND t.typname IN ('text', 'varchar') AND t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid
   AND a.attcollation = t.typcollation AND a.attgenerated = '' AND NOT a.attisdropped
   AND s.avg_width >= $2 AND pg_catalog.pg_total_relation_size(c.oid) <= $3
-  AND NOT ${appCodeRebuiltOn("c.oid")}
+  AND NOT ${appCodeRebuiltOn("c.oid", "a.attnum")}
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_depend dep
     WHERE dep.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid

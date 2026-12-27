@@ -340,11 +340,12 @@ describe("retypeColumnProposal", () => {
     const p = retype([]);
     expect(p.to).toMatch(/^nlqdb_orders_status_[0-9a-f]{8}$/);
     const to = `"app"."${p.to}"`;
-    // Each way first refuses a table whose index or statistic calls app code, under the lock.
+    // Each way first refuses a table whose index, statistic or column constraint calls app code, under the lock.
+    const oid = `'"app"."orders"'::pg_catalog.regclass::pg_catalog.oid`;
     const guard = [
       `LOCK TABLE "app"."orders" IN ACCESS EXCLUSIVE MODE;`,
-      `IF ${appCodeRebuiltOn(`'"app"."orders"'::pg_catalog.regclass::pg_catalog.oid`)} THEN`,
-      "RAISE EXCEPTION USING MESSAGE = 'app.orders has an index or statistic that calls app code, which its rewrite or ANALYZE would run on every row; not retyped';",
+      `IF ${appCodeRebuiltOn(oid, `(SELECT a.attnum FROM pg_catalog.pg_attribute a WHERE a.attrelid = ${oid} AND a.attname = 'status')`)} THEN`,
+      "RAISE EXCEPTION USING MESSAGE = 'app.orders has an index, statistic or constraint that calls app code, which its rewrite or ANALYZE would run on every row; not retyped';",
       "END IF;",
     ];
     expect(p.ddl).toBe(
@@ -427,8 +428,9 @@ describe("verifyApplied on a retype", () => {
   const db = (retyped: boolean) => {
     const ran: string[] = [];
     const query: PostgresQueryFn = async (sql) => {
-      ran.push(sql.includes("pg_attribute") ? "retyped?" : sql);
-      const rows = sql.includes("pg_attribute") && retyped ? [{ "?column?": 1 }] : [];
+      const read = !sql.startsWith("DO ") && sql.includes("pg_attribute");
+      ran.push(read ? "retyped?" : sql);
+      const rows = read && retyped ? [{ "?column?": 1 }] : [];
       return { rows, rowCount: rows.length };
     };
     return { ran, query };
