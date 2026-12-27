@@ -289,7 +289,9 @@ jobs:
         working-directory: packages/db
         env:
           PG_TEST_URL: postgres://postgres:pg@127.0.0.1:5432/postgres
-        run: bunx vitest run --reporter=verbose test/*.pg.test.ts test/dba-observe-d1.test.ts
+        # One file at a time: the files share one database, and a cast one file seeds makes
+        # the drop guard (database-wide by design) refuse another file's drop.
+        run: bunx vitest run --no-file-parallelism --reporter=verbose test/*.pg.test.ts test/dba-observe-d1.test.ts
 
       # The attach door (POST /v1/attach's orchestrator) on the same Postgres, and on a local D1;
       # the spike's apply step on a synthetic Postgres before it runs on the spike.
