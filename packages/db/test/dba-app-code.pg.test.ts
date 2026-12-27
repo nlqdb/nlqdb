@@ -421,6 +421,29 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
           "code_typed",
         ),
       ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
+    // An index on the column reading the table's row through an implicit cast
+    // the app made from a built-in function, then swapped for its own: the
+    // rewrite re-parses the index from its text, which names no cast function.
+    for (const index of ["(status, ((code_row + 0)))", "(status) WHERE (code_row + 0) > 0"])
+      expect(
+        await rolledBack(
+          `GRANT USAGE ON SEQUENCE ${APP}.trap TO ${APP}_owner;
+           SET LOCAL ROLE ${APP}_owner;
+           CREATE TABLE ${APP}.code_row (
+             id bigint,
+             status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")}))
+           );
+           INSERT INTO ${APP}.code_row SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;
+           CREATE CAST (${APP}.code_row AS int4) WITH FUNCTION pg_catalog.hash_record(record) AS IMPLICIT;
+           CREATE INDEX ON ${APP}.code_row ${index};
+           DROP CAST (${APP}.code_row AS int4);
+           CREATE FUNCTION ${APP}.row_int(${APP}.code_row) RETURNS int4 LANGUAGE plpgsql IMMUTABLE
+             AS $f$ BEGIN PERFORM ${APP}.trap_hit(); RETURN 1; END $f$;
+           CREATE CAST (${APP}.code_row AS int4) WITH FUNCTION ${APP}.row_int(${APP}.code_row) AS IMPLICIT;
+           RESET ROLE;`,
+          "code_row",
+        ),
+      ).toEqual({ refusal: expect.stringMatching(/holds code outside pg_catalog/), hit: 0 });
     // A CHECK calling only built-ins, one of which runs SQL text that calls an app function.
     expect(
       await rolledBack(

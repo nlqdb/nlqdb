@@ -79,7 +79,9 @@ function notExtension(classid: string, objid: string): string {
 // so an app overload — `app.soundex(anyenum)` beside an extension's
 // `app.soundex(text)` — binds), and none may name a type, or another column
 // of a type, that a role other than a superuser or nlqdb's owns, nor a whole
-// row (the table's row type is the app's): a cast leaves no `pg_depend` row
+// row (the table's row type is the app's; no CHECK, index or statistic on the
+// table may read one, as `pg_depend` records none in a predicate and a cast's
+// built-in function leaves no row): a cast leaves no `pg_depend` row
 // and only a type's owner may create one, so these leave no type a cast
 // created since, even mid-apply, could bind on. With `index`, a cast the
 // revert's `CREATE INDEX` text could bind is refused database-wide instead
@@ -107,9 +109,14 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
   const rewrite = column
     ? `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits vh WHERE vh.inhparent = ${rel})
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint vk WHERE vk.conrelid = ${rel}
-    AND (vk.conbin::pg_catalog.text ~ ':varattno 0 ' OR EXISTS (SELECT 1
+    AND EXISTS (SELECT 1
       FROM pg_catalog.regexp_matches(vk.conbin::pg_catalog.text, ':(?:op)?funcid (\\d+)', 'g') vm
-      JOIN pg_catalog.pg_proc vf ON vf.oid = vm[1]::pg_catalog.oid WHERE vf.provolatile <> 'i')))
+      JOIN pg_catalog.pg_proc vf ON vf.oid = vm[1]::pg_catalog.oid WHERE vf.provolatile <> 'i'))
+  AND NOT EXISTS (SELECT 1 FROM (
+      SELECT vk.conbin::pg_catalog.text FROM pg_catalog.pg_constraint vk WHERE vk.conrelid = ${rel}
+      UNION ALL SELECT pg_catalog.concat(vi.indexprs, vi.indpred) FROM pg_catalog.pg_index vi WHERE vi.indrelid = ${rel}
+      UNION ALL SELECT vs.stxexprs::pg_catalog.text FROM pg_catalog.pg_statistic_ext vs WHERE vs.stxrelid = ${rel}
+    ) vn(tree) WHERE vn.tree ~ ':varattno 0 ')
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend vr JOIN pg_catalog.pg_depend vd
       ON vd.classid = vr.classid AND vd.objid = vr.objid
     WHERE vr.refclassid = ${REL("pg_class")} AND vr.refobjid = ${rel} AND vr.refobjsubid = ${column}
