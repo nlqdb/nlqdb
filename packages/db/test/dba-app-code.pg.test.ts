@@ -117,18 +117,36 @@ CREATE TABLE ${APP}.code_checked (
   status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})) CHECK (${APP}.any_ok(status))
 );
 INSERT INTO ${APP}.code_checked SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;
--- And it rebuilds a GiST index on a range type, running its subtype_diff.
+-- It rebuilds a GiST index on a range type (here behind two domains), running
+-- its subtype_diff; ANALYZE runs it too for an expression statistic of that
+-- type; and the recheck runs a domain's CHECK its column is cast to.
 CREATE FUNCTION ${APP}.gap(float8, float8) RETURNS float8 LANGUAGE plpgsql IMMUTABLE
   AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 - $2; END $$;
 CREATE TYPE ${APP}.span AS RANGE (subtype = float8, subtype_diff = ${APP}.gap);
+CREATE DOMAIN ${APP}.span_d AS ${APP}.span;
+CREATE DOMAIN ${APP}.span_dd AS ${APP}.span_d;
+CREATE DOMAIN ${APP}.checked_text AS text CHECK (${APP}.ok(VALUE));
 CREATE TABLE ${APP}.code_spans (
   id bigint,
   status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})),
-  s ${APP}.span
+  s ${APP}.span_dd
 );
 INSERT INTO ${APP}.code_spans
   SELECT g, ${`'${LABELS[0]}'`}, ${APP}.span(g, g + 1) FROM generate_series(1, 1000) g;
 CREATE INDEX code_spans_s_idx ON ${APP}.code_spans USING gist (s);
+CREATE TABLE ${APP}.code_span_stats (
+  id bigint,
+  status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})),
+  s ${APP}.span
+);
+INSERT INTO ${APP}.code_span_stats SELECT * FROM ${APP}.code_spans;
+CREATE STATISTICS ${APP}.code_span_stats_s ON ((s * s)) FROM ${APP}.code_span_stats;
+CREATE TABLE ${APP}.code_cast (
+  id bigint,
+  status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")}))
+    CHECK ((status::${APP}.checked_text) IS NOT NULL)
+);
+INSERT INTO ${APP}.code_cast SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;
 `;
 
 describe.skipIf(!url)("the DBA loop never runs the app's functions as its role", () => {
@@ -256,7 +274,8 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
     await expect(applyProposal(conn.query, retype("code_checked"))).rejects.toThrow(
       /calls app code/,
     );
-    await expect(applyProposal(conn.query, retype("code_spans"))).rejects.toThrow(/calls app code/);
+    for (const table of ["code_spans", "code_span_stats", "code_cast"])
+      await expect(applyProposal(conn.query, retype(table))).rejects.toThrow(/calls app code/);
     expect(funnel.appCode).toBe(window.length);
     expect((await hits()) - before).toBe(0);
   }, 60_000);
