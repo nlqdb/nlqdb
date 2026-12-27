@@ -57,36 +57,42 @@ function notExtension(classid: string, objid: string): string {
 
 // The allowlist a rewrite or rebuild needs (`ROADMAP` § 0): true when the
 // table `rel` (an oid expression) holds only vetted code, refusing whatever
-// it can't vouch for rather than enumerating how app code runs. Every column
-// is of a vetted type, and every index, expression statistic and constraint
-// on it (or a foreign key into it) references only relations, constraints,
-// collations, namespaces, text search configurations and dictionaries (their
-// parsers and templates are a superuser's C; initdb leaves `english` unpinned),
-// vetted types and built-in or extension functions,
-// operators and operator classes; and it has no inheritance child, which a
-// rewrite recurses into. With `index`, only what rebuilding that index reads: it and the
-// columns it keys on or filters by. A vetted type is built in, an
-// extension's, or an enum (labels, no code), or an array of one. A domain,
-// range, composite or other app type is refused: its CHECK, subtype_diff or
-// canonical function runs when a value is rebuilt. Built-in objects are
-// pinned, so `pg_depend` records only the rest — and a CHECK may call a
-// built-in that runs SQL text (`query_to_xml('select app.f()', …)`) or reads
-// a view (`table_to_xml`), so each function a CHECK calls must be immutable
-// (an index's and a statistic's already are). With `column`, the one a
-// retype rewrites: the rewrite re-parses each object depending on it from its
-// text, so none may call a function or operator outside `pg_catalog` (one
-// there is printed schema-qualified and re-resolved by the column's new type,
-// so an app overload — `app.soundex(anyenum)` beside an extension's
-// `app.soundex(text)` — binds), and none may name a type, or another column
-// of a type, that a role other than a superuser or nlqdb's owns, nor a whole
-// row (the table's row type is the app's; no CHECK, index or statistic on the
-// table may read one, as `pg_depend` records none in a predicate and a cast's
-// built-in function leaves no row): a cast leaves no `pg_depend` row
-// and only a type's owner may create one, so these leave no type a cast
-// created since, even mid-apply, could bind on. With `index`, a cast the
-// revert's `CREATE INDEX` text could bind is refused database-wide instead
-// (one in a trusted language: a range's own multirange cast is internal, and
-// only a superuser writes C), as nothing locks `pg_cast`.
+// it can't vouch for rather than enumerating how app code runs.
+//
+// Both scopes:
+// - Every column (with `index`, only those it keys on or filters by) is of a
+//   vetted type: built in, an extension's, an enum (labels, no code), or an
+//   array of one. A domain, range, composite or other app type is refused:
+//   its CHECK, subtype_diff or canonical function runs when a value is rebuilt.
+// - Every index, expression statistic and constraint on it, or foreign key
+//   into it (with `index`, that index alone), references only relations,
+//   constraints, collations, namespaces, text search configurations and
+//   dictionaries (their parsers and templates are a superuser's C; initdb
+//   leaves `english` unpinned), vetted types, and built-in or extension
+//   functions, operators and operator classes. Built-in objects are pinned,
+//   so `pg_depend` records only the rest.
+//
+// `column` (a retype's): the rewrite recurses into children and re-parses
+// each object depending on the column from its text, under the table lock:
+// - no inheritance child;
+// - each function a CHECK calls is immutable: a built-in may run SQL text
+//   (`query_to_xml('select app.f()', …)`) or read a view (`table_to_xml`),
+//   which `pg_depend` never sees (an index's and a statistic's already are);
+// - nothing on the column calls a function or operator outside `pg_catalog`:
+//   one is printed schema-qualified and re-resolved by the column's new type,
+//   so an app overload (`app.soundex(anyenum)` beside an extension's
+//   `app.soundex(text)`) binds;
+// - nothing on the column names a type, or another column of a type, owned
+//   by a role other than a superuser or nlqdb's, and no CHECK, index or
+//   statistic on the table reads the whole row (the app's row type; a
+//   predicate records no whole-row `pg_depend` row, nor does a cast's
+//   built-in function). A cast leaves no `pg_depend` row and only a type's
+//   owner may create one, so no cast created since, even mid-apply, can bind.
+//
+// `index` (a drop's): the revert's `CREATE INDEX` text could bind any cast,
+// and nothing locks `pg_cast`, so a cast backed by a trusted-language app
+// function is refused database-wide (a range's own multirange cast is
+// internal, and only a superuser writes C).
 export const vettedCodeOnly = (rel: string, scope: { index: string } | { column: string }) => {
   const index = "index" in scope ? scope.index : undefined;
   const column = "column" in scope ? scope.column : undefined;
