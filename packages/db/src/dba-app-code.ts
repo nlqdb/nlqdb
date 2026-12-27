@@ -6,15 +6,11 @@
 // planner folds an immutable or stable call on constants (`WHERE x = app.g()`)
 // and evaluates an operator against a column's most common values while it
 // estimates. Rebuilding an index runs its expression and predicate on every row.
-//
-// Known limits. Over: a table whose index or statistic calls app code is
-// skipped even where only a column feeds the call, which never folds; and an
-// index or statistic reading a column of an app-code type (`appCodeType`)
-// counts even where building it runs none (a B-tree on a range, a column of a
-// domain, whose stored values aren't rechecked). Under:
-// an index on a composite or array column compares fields by their types'
-// default operator classes, and one a superuser created outside an extension
-// goes unseen.
+// Planning is guarded by a denylist (`APP_CODE_NAMES_SQL`; it folds only
+// constants, and `pg_stat_statements` stores them as `$n`); a rewrite or
+// rebuild by an allowlist (`vettedCodeOnly`), since it runs per row whatever
+// the planner would fold. Neither sees what only a superuser can plant: an
+// object in `pg_catalog`, an event trigger.
 
 const REL = (catalog: string) => `'pg_catalog.${catalog}'::pg_catalog.regclass::pg_catalog.oid`;
 
@@ -39,59 +35,53 @@ function notExtension(classid: string, objid: string): string {
     WHERE e.classid = ${classid} AND e.objid = ${objid} AND e.deptype = 'e')`;
 }
 
-// True when a type in `seed` (a query of type oids) runs app code when a value
-// of it is built, compared or analyzed: a range's `subtype_diff` (GiST and
-// `ANALYZE` run it), canonical function or operator class, or a domain's
-// CHECK, reached through any chain of domains and multiranges.
-const appCodeType = (seed: string) => `EXISTS (WITH RECURSIVE kt(oid) AS (
-    ${seed}
-    UNION
-    SELECT COALESCE(NULLIF(kt_t.typbasetype, 0), kt_r.rngtypid) FROM kt
-      JOIN pg_catalog.pg_type kt_t ON kt_t.oid = kt.oid
-      LEFT JOIN pg_catalog.pg_range kt_r ON kt_r.rngmultitypid = kt_t.oid
-    WHERE kt_t.typtype = 'd' OR kt_r.rngtypid IS NOT NULL
-  )
-  SELECT 1 FROM kt JOIN pg_catalog.pg_depend kt_d
-    ON (kt_d.classid = ${REL("pg_type")} AND kt_d.objid = kt.oid)
-      OR (kt_d.classid = ${REL("pg_constraint")} AND kt_d.objid IN (
-        SELECT kt_k.oid FROM pg_catalog.pg_constraint kt_k WHERE kt_k.contypid = kt.oid))
-  WHERE ${APP_REF("kt_d")})`;
+// The allowlist a rewrite or rebuild needs (`ROADMAP` § 0): true when the
+// table `rel` (an oid expression) holds only vetted code, refusing whatever
+// it can't vouch for rather than enumerating how app code runs. Every column
+// is of a vetted type, and every index, expression statistic and constraint
+// on it (or a foreign key into it) references only relations, constraints,
+// collations, namespaces, vetted types and built-in or extension functions,
+// operators and operator classes; and it has no inheritance child, which a
+// rewrite recurses into. With `index`, only what rebuilding that index reads: it and the
+// columns it keys on or filters by. A vetted type is built in, an
+// extension's, or an enum (labels, no code), or an array of one. A domain,
+// range, composite or other app type is refused: its CHECK, subtype_diff or
+// canonical function runs when a value is rebuilt. Built-in objects are
+// pinned, so `pg_depend` records only the rest.
+export const vettedCodeOnly = (rel: string, index?: string) => {
+  const objects = index
+    ? `vd.classid = ${REL("pg_class")} AND vd.objid = ${index}`
+    : `(vd.classid = ${REL("pg_class")} AND vd.objid IN (SELECT vi.indexrelid FROM pg_catalog.pg_index vi WHERE vi.indrelid = ${rel}))
+      OR (vd.classid = ${REL("pg_statistic_ext")} AND vd.objid IN (SELECT vs.oid FROM pg_catalog.pg_statistic_ext vs WHERE vs.stxrelid = ${rel}))
+      OR (vd.classid = ${REL("pg_constraint")} AND vd.objid IN (SELECT vk.oid FROM pg_catalog.pg_constraint vk WHERE ${rel} IN (vk.conrelid, vk.confrelid)))`;
+  const columns = index
+    ? `AND va.attnum IN (SELECT vc.refobjsubid FROM pg_catalog.pg_depend vc WHERE vc.classid = ${REL("pg_class")}
+        AND vc.objid = ${index} AND vc.refclassid = ${REL("pg_class")} AND vc.refobjid = ${rel})`
+    : "";
+  const children = index
+    ? ""
+    : `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits vh WHERE vh.inhparent = ${rel}) AND `;
+  return `(${children}NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_attribute va
+  WHERE va.attrelid = ${rel} AND va.attnum > 0 AND NOT va.attisdropped ${columns} AND NOT ${vettedType("va.atttypid")}
+) AND NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_depend vd
+  WHERE (${objects})
+    AND NOT (vd.refclassid IN (${REL("pg_class")}, ${REL("pg_constraint")}, ${REL("pg_collation")}, ${REL("pg_namespace")})
+      OR (vd.refclassid = ${REL("pg_type")} AND ${vettedType("vd.refobjid")})
+      OR (vd.refclassid IN (${REL("pg_proc")}, ${REL("pg_operator")}, ${REL("pg_opclass")}, ${REL("pg_opfamily")})
+        AND NOT ${APP_REF("vd")}))
+))`;
+};
 
-// The types the object `classid`/`objid` names: those its expressions
-// reference and those of the table columns it reads.
-const typesOf = (classid: string, objid: string) => `
-    SELECT CASE WHEN kt_s.refclassid = ${REL("pg_type")} THEN kt_s.refobjid ELSE kt_a.atttypid END
-    FROM pg_catalog.pg_depend kt_s
-    LEFT JOIN pg_catalog.pg_attribute kt_a ON kt_s.refclassid = ${REL("pg_class")}
-      AND kt_a.attrelid = kt_s.refobjid AND kt_a.attnum = kt_s.refobjsubid
-    WHERE kt_s.classid = ${REL(classid)} AND kt_s.objid = ${objid}
-      AND (kt_s.refclassid = ${REL("pg_type")} OR kt_a.attnum > 0)`;
-
-// True when the index `index` (an oid expression) calls app code in its
-// expression, predicate or operator class, or keys or casts to a type that
-// does (`appCodeType`), which building it runs on every row.
-export const appCodeIndex = (index: string) => `(EXISTS (
-  SELECT 1 FROM pg_catalog.pg_depend d
-  WHERE d.classid = ${REL("pg_class")} AND d.objid = ${index}
-    AND ${APP_REF("d")})
-  OR ${appCodeType(`${typesOf("pg_class", index)}
-    UNION SELECT kt_x.atttypid FROM pg_catalog.pg_attribute kt_x WHERE kt_x.attrelid = ${index}`)})`;
-
-// True when the table `rel` holds app code that retyping its column `attnum`
-// and analyzing it runs per row: the rewrite rebuilds each index and
-// rechecks each constraint on that column, and `ANALYZE` computes every
-// expression statistic whatever columns it is given — each counting a call
-// or a type (`appCodeType`) it reads or casts to.
-export const appCodeRebuiltOn = (rel: string, attnum: string) => `(EXISTS (
-  SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = ${rel} AND ${appCodeIndex("i.indexrelid")})
-  OR EXISTS (SELECT 1 FROM pg_catalog.pg_statistic_ext s
-    WHERE s.stxrelid = ${rel} AND (EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
-      WHERE d.classid = ${REL("pg_statistic_ext")} AND d.objid = s.oid AND ${APP_REF("d")})
-      OR ${appCodeType(typesOf("pg_statistic_ext", "s.oid"))}))
-  OR EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k
-    WHERE k.conrelid = ${rel} AND ${attnum} = ANY (k.conkey) AND (EXISTS (SELECT 1 FROM pg_catalog.pg_depend d
-      WHERE d.classid = ${REL("pg_constraint")} AND d.objid = k.oid AND ${APP_REF("d")})
-      OR ${appCodeType(typesOf("pg_constraint", "k.oid"))})))`;
+function vettedType(oid: string): string {
+  return `EXISTS (SELECT 1 FROM pg_catalog.pg_type vt
+    LEFT JOIN pg_catalog.pg_type ve ON ve.oid = vt.typelem
+      AND vt.typsubscript = 'pg_catalog.array_subscript_handler'::pg_catalog.regproc
+    JOIN pg_catalog.pg_type vb ON vb.oid = COALESCE(ve.oid, vt.oid)
+    WHERE vt.oid = ${oid} AND (vb.typtype = 'e' OR NOT ${userNamespace("vb.typnamespace")}
+      OR NOT ${notExtension(REL("pg_type"), "vb.oid")}))`;
+}
 
 // True when the function `f` may run while the planner folds an expression
 // without estimating: an immutable one, or an SQL one of any volatility,

@@ -17,11 +17,11 @@
 // ones (a failed `CONCURRENTLY` build is Tier 0's to clear), partitions'
 // indexes (dropped only with their parent's), and a clustered index or one in
 // its own tablespace (`pg_get_indexdef` restores neither, so the revert
-// wouldn't be exact), or one calling app code (`dba-app-code.ts`), which the
-// revert's rebuild would run on every row. Nor is an index on a table no app read or write of the
+// wouldn't be exact), or one holding unvetted code (`dba-app-code.ts`),
+// which the revert's rebuild could run on every row. Nor is an index on a table no app read or write of the
 // window named: verify could measure neither a gain nor a regression.
 
-import { appCodeIndex } from "./dba-app-code.ts";
+import { vettedCodeOnly } from "./dba-app-code.ts";
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
 import { namedRelations } from "./dba-observe-postgres-workload.ts";
 import {
@@ -57,7 +57,7 @@ JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_stat_all_indexes s ON s.indexrelid = i.indexrelid
 WHERE n.nspname = $1 AND c.relkind = 'r' AND NOT c.relispartition
   AND i.indisvalid AND i.indisready AND i.indexprs IS NULL
-  AND NOT ${appCodeIndex("i.indexrelid")}
+  AND ${vettedCodeOnly("c.oid", "i.indexrelid")}
   AND NOT i.indisclustered AND ic.reltablespace = 0
   AND NOT i.indisunique AND NOT i.indisprimary AND NOT i.indisexclusion
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conindid = i.indexrelid)

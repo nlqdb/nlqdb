@@ -147,6 +147,15 @@ CREATE TABLE ${APP}.code_cast (
     CHECK ((status::${APP}.checked_text) IS NOT NULL)
 );
 INSERT INTO ${APP}.code_cast SELECT g, ${`'${LABELS[0]}'`} FROM generate_series(1, 1000) g;
+-- It recurses into an inheritance child, rebuilding the child's indexes.
+CREATE TABLE ${APP}.code_heir (
+  id bigint,
+  status text NOT NULL CHECK (status IN (${LABELS.map((l) => `'${l}'`).join(", ")})),
+  note text
+);
+CREATE TABLE ${APP}.code_heir_child () INHERITS (${APP}.code_heir);
+INSERT INTO ${APP}.code_heir_child SELECT g, ${`'${LABELS[0]}'`}, 'n' || g FROM generate_series(1, 1000) g;
+CREATE INDEX code_heir_child_norm_idx ON ${APP}.code_heir_child (${APP}.norm(note));
 `;
 
 describe.skipIf(!url)("the DBA loop never runs the app's functions as its role", () => {
@@ -215,7 +224,9 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
       reason: "test",
       evidence: { rowEstimate: 5000, tableBytes: 0, avgWidth: 17, reads: [], writes: [] },
     });
-    await expect(applyProposal(conn.query, retype)).rejects.toThrow(/calls app code/);
+    await expect(applyProposal(conn.query, retype)).rejects.toThrow(
+      /holds code outside pg_catalog/,
+    );
     const hit = (await hits()) - before;
 
     // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log
@@ -270,12 +281,16 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
         reason: "test",
         evidence: { rowEstimate: 1000, tableBytes: 0, avgWidth: 17, reads: [], writes: [] },
       });
-    await expect(applyProposal(conn.query, retype("code_tags"))).rejects.toThrow(/calls app code/);
-    await expect(applyProposal(conn.query, retype("code_checked"))).rejects.toThrow(
-      /calls app code/,
+    await expect(applyProposal(conn.query, retype("code_tags"))).rejects.toThrow(
+      /holds code outside pg_catalog/,
     );
-    for (const table of ["code_spans", "code_span_stats", "code_cast"])
-      await expect(applyProposal(conn.query, retype(table))).rejects.toThrow(/calls app code/);
+    await expect(applyProposal(conn.query, retype("code_checked"))).rejects.toThrow(
+      /holds code outside pg_catalog/,
+    );
+    for (const table of ["code_spans", "code_span_stats", "code_cast", "code_heir"])
+      await expect(applyProposal(conn.query, retype(table))).rejects.toThrow(
+        /holds code outside pg_catalog/,
+      );
     expect(funnel.appCode).toBe(window.length);
     expect((await hits()) - before).toBe(0);
   }, 60_000);

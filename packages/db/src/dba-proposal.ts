@@ -9,7 +9,7 @@
 // `autovacuumProposal` is Postgres only (SQLite has no vacuum daemon), and so
 // is `retypeColumnProposal` (SQLite has no enum).
 
-import { appCodeRebuiltOn } from "./dba-app-code.ts";
+import { vettedCodeOnly } from "./dba-app-code.ts";
 import { quoteIdent } from "./render-byo-postgres.ts";
 
 export type CreateIndexProposal = {
@@ -324,16 +324,15 @@ export function retypeColumnProposal(
     ...setDefault(columnDefault?.expr ?? ""),
     `ADD CONSTRAINT ${quoteIdent(check.name)} ${check.def}`,
   ];
-  // The rewrite rebuilds every index of the table and rechecks the column's
-  // constraints, and `ANALYZE` computes every expression statistic, running
-  // any app code in one on each row (`dba-app-code.ts`): refused under the
-  // lock the rewrite takes anyway.
+  // The rewrite rebuilds every index of the table and rechecks its
+  // constraints, and `ANALYZE` computes every expression statistic, on each
+  // row: refused, under the lock the rewrite takes anyway, unless the table
+  // holds only vetted code (`dba-app-code.ts`).
   const oid = `${sqlLiteral(table)}::pg_catalog.regclass::pg_catalog.oid`;
-  const attnum = `(SELECT a.attnum FROM pg_catalog.pg_attribute a WHERE a.attrelid = ${oid} AND a.attname = ${sqlLiteral(p.column)})`;
   const guard = [
     `LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE;`,
-    `IF ${appCodeRebuiltOn(oid, attnum)} THEN`,
-    `RAISE EXCEPTION USING MESSAGE = ${sqlLiteral(`${p.schema}.${p.table} has an index, statistic or constraint that calls app code, which its rewrite or ANALYZE would run on every row; not retyped`)};`,
+    `IF NOT ${vettedCodeOnly(oid)} THEN`,
+    `RAISE EXCEPTION USING MESSAGE = ${sqlLiteral(`${p.schema}.${p.table} holds code outside pg_catalog and extensions (a function, operator class or type in an index, statistic, constraint or column), which its rewrite or ANALYZE could run on every row; not retyped`)};`,
     "END IF;",
   ];
   return {

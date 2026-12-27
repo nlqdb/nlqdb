@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appCodeRebuiltOn } from "../src/dba-app-code.ts";
+import { vettedCodeOnly } from "../src/dba-app-code.ts";
 import {
   applyProposal,
   autovacuumProposal,
@@ -340,12 +340,12 @@ describe("retypeColumnProposal", () => {
     const p = retype([]);
     expect(p.to).toMatch(/^nlqdb_orders_status_[0-9a-f]{8}$/);
     const to = `"app"."${p.to}"`;
-    // Each way first refuses a table whose index, statistic or column constraint calls app code, under the lock.
+    // Each way first refuses a table holding unvetted code, under the lock.
     const oid = `'"app"."orders"'::pg_catalog.regclass::pg_catalog.oid`;
     const guard = [
       `LOCK TABLE "app"."orders" IN ACCESS EXCLUSIVE MODE;`,
-      `IF ${appCodeRebuiltOn(oid, `(SELECT a.attnum FROM pg_catalog.pg_attribute a WHERE a.attrelid = ${oid} AND a.attname = 'status')`)} THEN`,
-      "RAISE EXCEPTION USING MESSAGE = 'app.orders has an index, statistic or constraint that calls app code, which its rewrite or ANALYZE would run on every row; not retyped';",
+      `IF NOT ${vettedCodeOnly(oid)} THEN`,
+      "RAISE EXCEPTION USING MESSAGE = 'app.orders holds code outside pg_catalog and extensions (a function, operator class or type in an index, statistic, constraint or column), which its rewrite or ANALYZE could run on every row; not retyped';",
       "END IF;",
     ];
     expect(p.ddl).toBe(

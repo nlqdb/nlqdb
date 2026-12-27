@@ -22,10 +22,9 @@
 //   parameter case below. A PL/pgSQL body is neither a statement of the
 //   window nor a dependency Postgres records, so one that treats it as text
 //   goes unseen;
-// - no index or expression statistic of its table, nor constraint on the
-//   column, calls app code (`dba-app-code.ts`): the rewrite rebuilds each
-//   index and rechecks each such constraint, and `ANALYZE` computes each
-//   statistic, running it on every row;
+// - its table holds only vetted code (`dba-app-code.ts`): the rewrite
+//   rebuilds each index and rechecks each constraint, and `ANALYZE` computes
+//   each statistic, on every row;
 // - its label is at least `MIN_AVG_WIDTH` bytes on average (`pg_stats`), so
 //   the 4-byte enum saves something; and its table is at most
 //   `MAX_TABLE_BYTES`, since the retype rewrites it under an ACCESS EXCLUSIVE
@@ -40,7 +39,7 @@
 // operator). A failed statement leaves no `pg_stat_statements` row, so
 // verify, judging p95s, sees neither.
 
-import { appCodeRebuiltOn } from "./dba-app-code.ts";
+import { vettedCodeOnly } from "./dba-app-code.ts";
 import { tableFingerprints } from "./dba-observe-postgres-unused.ts";
 import { type FingerprintWindow, namedRelations } from "./dba-observe-postgres-workload.ts";
 import {
@@ -86,7 +85,7 @@ WHERE n.nspname = $1 AND k.contype = 'c' AND k.convalidated AND pg_catalog.cardi
   AND t.typname IN ('text', 'varchar') AND t.typnamespace = 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid
   AND a.attcollation = t.typcollation AND a.attgenerated = '' AND NOT a.attisdropped
   AND s.avg_width >= $2 AND pg_catalog.pg_total_relation_size(c.oid) <= $3
-  AND NOT ${appCodeRebuiltOn("c.oid", "a.attnum")}
+  AND ${vettedCodeOnly("c.oid")}
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_depend dep
     WHERE dep.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid
