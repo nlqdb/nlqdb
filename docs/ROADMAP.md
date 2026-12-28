@@ -12,6 +12,7 @@ are defined in `GLOBAL-043` item 9.
 
 Agent-found defects on kept surfaces. Number: the scorecard row each names.
 
+- [ ] Vet Tier 0's table before its index build: an unindexed-FK `create_index` (`dba-observe-postgres.ts`) has no app-code check, yet its `CREATE INDEX CONCURRENTLY` plans a parallel btree scan that folds constant calls in every statistics object on the table — an app `CREATE STATISTICS ON (col || app.f('k'))` ran `app.f` once in a PG16 probe (run 370's review; Tier 1 already skips such tables via `APP_CODE_NAMES_SQL`). Refuse at observe and apply when any statistics object or index on the table references app code (`rebuildVetted`'s statistics clause, factored to table scope). Seed it in a `.pg` test. Number: app-code runs in a Tier 0 apply on that seed, 1 → 0 (KPI C).
 - [ ] Scope Tier 1's app-code filter to the schema a name resolves in: `APP_CODE_NAMES_SQL` (`dba-app-code.ts`) returns bare `relname`s database-wide and `namesAppCode` matches any identifier, so one schema's `orders` with an app-function index stops Tier 1 planning every other schema's `orders` statement, schema-qualified ones included. That is lost index proposals on schema-per-tenant or `archive.orders`-style databases, and it turned `main`'s CI red when two test files shared a database (#1390). Return `nspname` with each name and skip only a reference that is unqualified or qualified to that schema. Seed two schemas' `orders` in one `.pg` test. Number: Tier 1 window statements wrongly skipped as app code on that seed, 1 → 0 (KPI B).
 
 ## 1b — Real-traffic proof

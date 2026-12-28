@@ -163,11 +163,12 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
 // `pg_catalog`-qualified names included, so a near-miss name refuses, never
 // passes; a type by its bare or schema-qualified name, as printed off the
 // path, after `::`, `AS ` (`XMLSERIALIZE`) or `RETURNING ` (a JSON
-// constructor), which print no `::` but coerce to it per row. An object created between this check and the rebuild still binds.
+// constructor), which print no `::` but coerce to it per row.
 // `IS DISTINCT FROM`, `NULLIF` and a simple `CASE` print no `=` but look it
 // up on the path, so their text names `=` too. A btree build also plans a
 // parallel scan of `rel`, folding constant calls in its statistics objects'
-// expressions, which the text never names, so one referencing app code refuses.
+// expressions, which the text never names, so one referencing app code
+// refuses. An object created between this check and the rebuild still binds.
 export const rebuildVetted = (def: string, rel: string) => {
   return `(NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_statistic_ext s JOIN pg_catalog.pg_depend d
