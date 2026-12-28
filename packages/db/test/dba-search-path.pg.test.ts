@@ -231,6 +231,17 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
     await admin.unsafe("DROP SCHEMA path_types CASCADE");
   }, 60_000);
 
+  // A JSON constructor's `RETURNING text` prints no `::`, yet coerces to
+  // whichever `text` the path finds first: a domain the app puts there.
+  it("refuses a drop's revert once the app shadows a JSON constructor's RETURNING type", async () => {
+    await refusesRevert(
+      `${APP}.text`,
+      "JSON_ARRAY(status RETURNING text) IS NOT NULL",
+      `CREATE DOMAIN ${APP}.text AS pg_catalog.text CHECK (${APP}.trap_hit())`,
+    );
+    await admin.unsafe(`DROP DOMAIN ${APP}.text`);
+  }, 60_000);
+
   it("reads pg_stat_statements, not a view a schema named after nlqdb's role puts first", async () => {
     const role = String((await admin.unsafe("SELECT current_user AS u")).at(0)?.["u"]);
     await admin.unsafe(`CREATE SCHEMA "${role}"`);

@@ -162,7 +162,8 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
 // Matched as substrings of the whole text, string literals and
 // `pg_catalog`-qualified names included, so a near-miss name refuses, never
 // passes; a type by its bare or schema-qualified name, as printed off the
-// path. An object created between this check and the rebuild still binds.
+// path, after `::`, `AS ` (`XMLSERIALIZE`) or `RETURNING ` (a JSON
+// constructor), which print no `::` but coerce to it per row. An object created between this check and the rebuild still binds.
 // `IS DISTINCT FROM`, `NULLIF` and a simple `CASE` print no `=` but look it
 // up on the path, so their text names `=` too.
 export const rebuildVetted = (def: string, rel: string) => {
@@ -181,9 +182,10 @@ export const rebuildVetted = (def: string, rel: string) => {
   SELECT 1 FROM pg_catalog.pg_opclass o WHERE ${userNamespace("o.opcnamespace")} AND ${notExtension(REL("pg_opclass"), "o.oid")}
     AND pg_catalog.strpos(${def}, pg_catalog.quote_ident(o.opcname)) > 0
 ) AND NOT EXISTS (
-  SELECT 1 FROM pg_catalog.pg_type o WHERE ${userNamespace("o.typnamespace")} AND ${notExtension(REL("pg_type"), "o.oid")}
-    AND (pg_catalog.strpos(${def}, pg_catalog.concat('::', pg_catalog.quote_ident(o.typname))) > 0
-      OR pg_catalog.strpos(${def}, pg_catalog.concat('::', o.typnamespace::pg_catalog.regnamespace, '.', pg_catalog.quote_ident(o.typname))) > 0)
+  SELECT 1 FROM pg_catalog.pg_type o CROSS JOIN (VALUES ('::'), ('AS '), ('RETURNING ')) p(before)
+  WHERE ${userNamespace("o.typnamespace")} AND ${notExtension(REL("pg_type"), "o.oid")}
+    AND (pg_catalog.strpos(${def}, pg_catalog.concat(p.before, pg_catalog.quote_ident(o.typname))) > 0
+      OR pg_catalog.strpos(${def}, pg_catalog.concat(p.before, o.typnamespace::pg_catalog.regnamespace, '.', pg_catalog.quote_ident(o.typname))) > 0)
 )${APP_CASTS})`;
 };
 
