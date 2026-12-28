@@ -2,7 +2,8 @@
 // ever runs on the spike: it defers when busy or with nothing to apply,
 // applies one index with its counters, re-reads the fingerprint after the
 // apply, stores a read a day and prints the window since one at least a day
-// old, sees the index in the lookup's plan, keeps a faster index once the
+// old, sees the index in the lookup's plan (and skips planning once an app
+// operator could run in it), keeps a faster index once the
 // window passed, reverts a regression
 // (and finishes a revert a cancelled run left half done), and never applies
 // a second index. Runs only when `PG_TEST_URL` is set (CI's
@@ -137,6 +138,19 @@ describe.skipIf(!url)("the spike's apply step on a synthetic Postgres", () => {
       // Minutes later the window still starts at the read a day old, not the new one.
       const after = await spikeApplyStep(conn.query, [proposal], now + 120 + READ_EVERY_SEC);
       expect(after.step === "measured" && after.latest?.sinceSec).toBe(60 + READ_EVERY_SEC);
+      // An app operator on the lookup's column: planning could run it, so the
+      // plan isn't read (Tier 1's skip). `pg_catalog`'s `>` still binds.
+      await conn.query(
+        "CREATE FUNCTION app_gt(int, int) RETURNS bool LANGUAGE sql IMMUTABLE AS 'SELECT $1 > $2'",
+        [],
+      );
+      await conn.query(
+        "CREATE OPERATOR public.> (LEFTARG = int, RIGHTARG = int, FUNCTION = app_gt)",
+        [],
+      );
+      const guarded = await spikeApplyStep(conn.query, [proposal], now + 180 + READ_EVERY_SEC);
+      expect(guarded.step === "measured" && guarded.planUsesIndex).toBeNull();
+      await conn.query("DROP FUNCTION app_gt(int, int) CASCADE", []);
 
       // After it: the index serves the lookup faster than the scan did — kept, once.
       const judged = await spikeApplyStep(conn.query, [proposal], now + VERIFY_WINDOW_SEC);

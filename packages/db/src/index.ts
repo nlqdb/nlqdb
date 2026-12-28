@@ -75,6 +75,7 @@ export {
 } from "./connection-url.ts";
 export type { D1BatchFn, D1QueryInsight, D1Target } from "./d1/rest.ts";
 export { D1RestError, d1RestBatch, readD1QueryInsights } from "./d1/rest.ts";
+export { APP_CODE_NAMES_SQL, appCodeNames } from "./dba-app-code.ts";
 export type { D1Proposal } from "./dba-apply-d1.ts";
 export {
   applyD1Proposal,
@@ -130,6 +131,7 @@ export type {
   Tier1Funnel,
 } from "./dba-observe-postgres-workload.ts";
 export {
+  namesAppCode,
   newTier1Funnel,
   observePostgresWorkload,
   snapshotPostgresStatements,

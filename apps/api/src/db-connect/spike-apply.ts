@@ -15,10 +15,13 @@
 // this module when the spike's verdict is recorded.
 
 import {
+  APP_CODE_NAMES_SQL,
+  appCodeNames,
   applyProposal,
   type CreateIndexProposal,
   type FingerprintWindow,
   judgeApplied,
+  namesAppCode,
   type PostgresQueryFn,
   type StatementCounters,
   snapshotPostgresStatements,
@@ -71,7 +74,8 @@ export type SpikeStep =
       // Null until a read is stored (the first run after this field shipped).
       latest: LatestWindow | null;
       // Whether the fingerprint's generic plan scans the index; null when it
-      // doesn't plan (an error the server sent, or a multi-statement text).
+      // isn't planned (a multi-statement text, one naming app code, or an
+      // error the server sent).
       planUsesIndex: boolean | null;
       // Set once the window has passed and verify judged it.
       verification?: Verification;
@@ -251,10 +255,13 @@ export function latestWindow(
   };
 }
 
-// Plain `EXPLAIN` (no ANALYZE) runs nothing; a text holding `;` could chain a
-// second statement on this writable connection, so it isn't sent.
+// Plain `EXPLAIN` (no ANALYZE) executes nothing, but planning can run app code
+// (`dba-app-code.ts`), so a text naming any is skipped as Tier 1 skips it; a
+// text holding `;` could chain a second statement on this writable
+// connection, so it isn't sent either.
 async function planUses(query: PostgresQueryFn, text: string, index: string) {
   if (!text || text.includes(";")) return null;
+  if (namesAppCode(text, appCodeNames((await query(APP_CODE_NAMES_SQL, [])).rows))) return null;
   try {
     const { rows } = await query(`EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${text}`, []);
     const raw = Object.values(rows[0] ?? {})[0];
