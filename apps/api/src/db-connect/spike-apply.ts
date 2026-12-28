@@ -8,9 +8,11 @@
 // statement history and no nlqdb index stands, the step is spent.
 //
 // The spike keeps no ledger (CI holds no D1 to write), so the counters at the
-// apply, the proposal and its verdict ride on the index's own `COMMENT` — the
-// inverse drops them with the index. Remove this module when the spike's
-// verdict is recorded.
+// apply, the proposal, its verdict and a daily read of the counters ride on
+// the index's own `COMMENT` — the inverse drops them with the index. The
+// daily reads give each run the fingerprint's latest window, which a verdict
+// judged once on the cumulative window since the apply can't show. Remove
+// this module when the spike's verdict is recorded.
 
 import {
   applyProposal,
@@ -29,12 +31,31 @@ import { VERIFY_WINDOW_SEC } from "../dba-verbs.ts";
 
 const NOTE_PREFIX = "nlqdb spike apply: ";
 
+type Counters = Omit<StatementCounters, "query">;
+
+// One stored read: the fingerprint's counters and the index's scans at `at`.
+export type SpikeRead = Counters & { at: number; idxScan: number };
+
 export type SpikeNote = {
   appliedAt: number;
-  verifyFrom: Omit<StatementCounters, "query">;
+  verifyFrom: Counters;
   proposal: CreateIndexProposal;
   verification?: Verification;
+  reads?: SpikeRead[];
 };
+
+// The fingerprint over the window since a stored read at least a day old.
+export type LatestWindow = {
+  sinceSec: number;
+  // Null when the fingerprint hasn't run in it.
+  window: FingerprintWindow | null;
+  idxScans: number;
+};
+
+// A read is stored at most once per this, so the latest window spans 20–40 h
+// however often CI runs; the note keeps the last `MAX_READS`.
+export const READ_EVERY_SEC = 20 * 3600;
+const MAX_READS = 14;
 
 export type SpikeStep =
   | { step: "deferred"; reason: string }
@@ -47,6 +68,11 @@ export type SpikeStep =
       note: SpikeNote;
       // The fingerprint since the apply; null when it hasn't run since.
       after: FingerprintWindow | null;
+      // Null until a read is stored (the first run after this field shipped).
+      latest: LatestWindow | null;
+      // Whether the fingerprint's generic plan scans the index; null when it
+      // doesn't plan (an error the server sent, or a multi-statement text).
+      planUsesIndex: boolean | null;
       // Set once the window has passed and verify judged it.
       verification?: Verification;
     };
@@ -62,7 +88,8 @@ const DEFAULT_LIMITS: SpikeLimits = { maxActive: 5, longXactSec: 60 };
 
 const NLQDB_INDEXES_SQL = `
 SELECT n.nspname AS schema, c.relname AS name, i.indisvalid AS valid,
-       obj_description(c.oid, 'pg_class') AS note
+       obj_description(c.oid, 'pg_class') AS note,
+       coalesce(pg_catalog.pg_stat_get_numscans(c.oid), 0)::float8 AS idx_scan
 FROM pg_catalog.pg_index i
 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -194,23 +221,95 @@ export function readNote(text: unknown): SpikeNote | null {
   return JSON.parse(text.slice(NOTE_PREFIX.length)) as SpikeNote;
 }
 
+// Pure: the window since the newest stored read at least `READ_EVERY_SEC`
+// old (else the oldest), and the reads to store — `now` appended when the
+// newest is that old, or when there is none.
+export function latestWindow(
+  reads: SpikeRead[],
+  now: SpikeRead,
+  fingerprint: string,
+): { latest: LatestWindow | null; reads: SpikeRead[] } {
+  const aged = reads.filter((r) => now.at - r.at >= READ_EVERY_SEC);
+  const base = aged.at(-1) ?? reads[0];
+  const newest = reads.at(-1);
+  const stored =
+    !newest || now.at - newest.at >= READ_EVERY_SEC ? [...reads, now].slice(-MAX_READS) : reads;
+  if (!base) return { latest: null, reads: stored };
+  const counters = ({ at: _, idxScan: __, ...c }: SpikeRead) => ({ query: "", ...c });
+  const window = statementWindow(
+    new Map([[fingerprint, counters(base)]]),
+    new Map([[fingerprint, counters(now)]]),
+  );
+  return {
+    latest: {
+      sinceSec: now.at - base.at,
+      window: window[0] ?? null,
+      // A stats reset since the base reads the scans from zero, like the calls.
+      idxScans: now.idxScan >= base.idxScan ? now.idxScan - base.idxScan : now.idxScan,
+    },
+    reads: stored,
+  };
+}
+
+// Plain `EXPLAIN` (no ANALYZE) runs nothing; a text holding `;` could chain a
+// second statement on this writable connection, so it isn't sent.
+async function planUses(query: PostgresQueryFn, text: string, index: string) {
+  if (!text || text.includes(";")) return null;
+  try {
+    const { rows } = await query(`EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${text}`, []);
+    const raw = Object.values(rows[0] ?? {})[0];
+    const plan = typeof raw === "string" ? JSON.parse(raw) : raw;
+    const names: string[] = [];
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== "object") return;
+      const name = (node as Record<string, unknown>)["Index Name"];
+      if (typeof name === "string") names.push(name);
+      for (const v of Object.values(node)) walk(v);
+    };
+    walk(plan);
+    return names.includes(index);
+  } catch (err) {
+    if (!(err as { severity?: unknown }).severity) throw err;
+    return null;
+  }
+}
+
 async function measure(
   query: PostgresQueryFn,
   index: Record<string, unknown>,
   nowSec: number,
 ): Promise<SpikeStep> {
-  const note = readNote(index["note"]);
+  const read = readNote(index["note"]);
   // Another run's build is in flight, or its note failed and its inverse is pending.
-  if (!note) return { step: "deferred", reason: "an nlqdb index stands without its note" };
+  if (!read) return { step: "deferred", reason: "an nlqdb index stands without its note" };
   const valid = index["valid"] === true;
-  const ageSec = nowSec - note.appliedAt;
-  const fingerprint = note.proposal.evidence.workload?.fingerprint ?? "";
+  const ageSec = nowSec - read.appliedAt;
+  const fingerprint = read.proposal.evidence.workload?.fingerprint ?? "";
+  const snapshot = await snapshotPostgresStatements(query, read.proposal.schema);
   const window = statementWindow(
-    new Map([[fingerprint, { query: "", ...note.verifyFrom }]]),
-    await snapshotPostgresStatements(query, note.proposal.schema),
+    new Map([[fingerprint, { query: "", ...read.verifyFrom }]]),
+    snapshot,
   );
   const after = window.find((w) => w.fingerprint === fingerprint) ?? null;
-  const base = { step: "measured" as const, ageSec, valid, after };
+
+  const current = snapshot.get(fingerprint);
+  const { latest, reads } = latestWindow(
+    read.reads ?? [],
+    {
+      at: nowSec,
+      idxScan: Number(index["idx_scan"]),
+      calls: current?.calls ?? 0,
+      totalMs: current?.totalMs ?? 0,
+      sumSquaresMs: current?.sumSquaresMs ?? 0,
+      rows: current?.rows ?? 0,
+    },
+    fingerprint,
+  );
+  const note = { ...read, reads };
+  if (reads !== read.reads) await writeNote(query, note.proposal, note);
+  const planUsesIndex = await planUses(query, current?.query ?? "", String(index["name"]));
+  const base = { step: "measured" as const, ageSec, valid, after, latest, planUsesIndex };
+
   if (note.verification) {
     // A revert verdict on a standing index: a run was cut off mid-drop, so finish it.
     if (note.verification.verdict === "revert") await query(note.proposal.inverse, []);
