@@ -344,7 +344,7 @@ describe.skipIf(!url)("the attach door on the spike Postgres, then its one index
                               : "0 calls"
                           }, ${step.latest.idxScans} index scans`
                         : "none yet (first read stored)"
-                    }; plan uses the index ${step.planUsesIndex ?? "unplanned"}; verdict ${step.verification?.verdict ?? "pending (window open)"}`
+                    }; plan uses the index ${step.planUsesIndex ?? "unplanned"}; verdict ${step.verification ? `${step.verification.verdict} (judged once, at the verify)` : "pending (window open)"}`
                   : ""
               }`;
         // biome-ignore lint/suspicious/noConsole: the spike's KPI B / C reading belongs in the CI log

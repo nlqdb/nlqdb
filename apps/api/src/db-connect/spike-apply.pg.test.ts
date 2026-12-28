@@ -3,10 +3,9 @@
 // applies one index with its counters, re-reads the fingerprint after the
 // apply, stores a read a day and prints the window since one at least a day
 // old, sees the index in the lookup's plan (and skips planning once an app
-// operator could run in it), keeps a faster index once the
-// window passed, reverts a regression
-// (and finishes a revert a cancelled run left half done), and never applies
-// a second index. Runs only when `PG_TEST_URL` is set (CI's
+// operator could run in it), keeps a faster index once the window passed,
+// reverts a regression (and finishes a revert a cancelled run left half
+// done), and never applies a second index. Runs only when `PG_TEST_URL` is set (CI's
 // `test-dba-postgres` job).
 
 import { createRequire } from "node:module";
