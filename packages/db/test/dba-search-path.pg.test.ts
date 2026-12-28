@@ -44,8 +44,10 @@ CREATE TABLE ${APP}.orders (
   sku text NOT NULL,
   status text NOT NULL CHECK (status IN ('new', 'paid', 'shipped'))
 );
--- Partial: a drop's revert rebuilds its predicate, whose > the planted one below shadows.
+-- Partial: its predicate prints \`OPERATOR(pg_catalog.>)\`, a name the planted \`>\`
+-- below shares, so observe refuses its drop; the plain one is dropped.
 CREATE INDEX orders_sku_unused_idx ON ${APP}.orders (sku) WHERE id > 0;
+CREATE INDEX orders_sku_plain_idx ON ${APP}.orders (sku);
 INSERT INTO ${APP}.customers SELECT g FROM generate_series(1, 2000) g;
 INSERT INTO ${APP}.orders
   SELECT g, 1 + g % 2000, 'sku' || g, (ARRAY['new', 'paid', 'shipped'])[1 + g % 3]
@@ -121,7 +123,7 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
     const workload = await observePostgresWorkload(conn.query, APP, window);
     expect(workload.map((p) => `${p.table}(${p.columns})`)).toEqual(["orders(customer_id)"]);
     const drops = await observeUnusedIndexes(conn.query, APP, scans, window);
-    expect(drops.map((p) => p.index)).toEqual(["orders_sku_unused_idx"]);
+    expect(drops.map((p) => p.index)).toEqual(["orders_sku_plain_idx"]);
     await observeAutovacuumLag(conn.query, APP, window);
     await observeClosedTextColumns(conn.query, APP, window);
 
@@ -131,7 +133,7 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
     // A window whose fingerprint never ran: kept unmeasured, nothing reverted.
     expect((await verifyApplied(conn.query, index, [])).verdict).toBe("unmeasured");
     await conn.query(index.inverse, []);
-    // The drop and its revert: the rebuilt predicate keeps `pg_catalog`'s `>`.
+    // The drop and its revert.
     const [drop] = drops;
     if (!drop) throw new Error("no drop to apply");
     await applyProposal(conn.query, drop);
@@ -213,6 +215,20 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
         AS $$ BEGIN RETURN ${APP}.trap_hit(); END $$`,
     );
     await admin.unsafe("DROP SCHEMA xpg_catalog CASCADE");
+  }, 60_000);
+
+  // A type off the session's path prints schema-qualified (`::path_types.mood`);
+  // an enum then, a domain whose CHECK runs on every row once the app swaps it in.
+  it("refuses a drop's revert once the app swaps a schema-qualified type for a domain", async () => {
+    await admin.unsafe(`DROP SCHEMA IF EXISTS path_types CASCADE; CREATE SCHEMA path_types;
+      CREATE TYPE path_types.mood AS ENUM ('void')`);
+    await refusesRevert(
+      "path_types.mood",
+      "ROW(status, 'void'::path_types.mood) IS NOT NULL",
+      `DROP TYPE path_types.mood;
+      CREATE DOMAIN path_types.mood AS text CHECK (${APP}.trap_hit())`,
+    );
+    await admin.unsafe("DROP SCHEMA path_types CASCADE");
   }, 60_000);
 
   it("reads pg_stat_statements, not a view a schema named after nlqdb's role puts first", async () => {
