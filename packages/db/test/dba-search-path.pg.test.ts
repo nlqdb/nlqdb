@@ -144,6 +144,40 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
     expect(hit).toBe(0);
   }, 60_000);
 
+  // Drops a fresh partial index on `predicate`, runs `plant` as the app, then
+  // verifies on a regressed window: the revert must refuse, running no trap.
+  const refusesRevert = async (label: string, predicate: string, plant: string) => {
+    await admin.unsafe(`CREATE INDEX orders_live_idx ON ${APP}.orders (sku) WHERE ${predicate}`);
+    const oid = (
+      await admin.unsafe(`SELECT '${APP}.orders_live_idx'::regclass::oid::text AS o`)
+    ).at(0)?.["o"];
+    const def = String((await conn.query(SESSION_INDEX_DEF_SQL, [oid])).rows[0]?.["def"]);
+    const read = { fingerprint: "1", calls: 10, meanMs: 1, p95EstimateMs: 1 };
+    const drop = dropIndexProposal({
+      schema: APP,
+      table: "orders",
+      index: "orders_live_idx",
+      columns: ["sku"],
+      indexDef: def,
+      reason: "test",
+      evidence: { rowEstimate: 0, tableBytes: 0, indexBytes: 0, reads: [read], writes: [] },
+    });
+    await applyProposal(conn.query, drop);
+    await admin.unsafe(plant);
+    const before = await hits();
+    const slower = { ...read, query: "SELECT 1", totalMs: 50, rows: 1, p95EstimateMs: 5 };
+    const v = await verifyApplied(conn.query, drop, [slower]);
+    const hit = (await hits()) - before;
+    // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log
+    console.log(`drop revert (${label} planted after the drop): app-planted objects run ${hit}`);
+    expect(hit).toBe(0);
+    expect(v.verdict).toBe("unmeasured");
+    const left = await admin.unsafe(
+      `SELECT 1 FROM pg_catalog.pg_class WHERE relname = 'orders_live_idx'`,
+    );
+    expect(left.length).toBe(0);
+  };
+
   // Each after the drop, an exact-type operator first on the owner's path that
   // the definition's bare one would bind and the rebuild run on every row:
   // a printed `<>`, the `=` that `IS DISTINCT FROM` looks up unprinted, and a
@@ -155,42 +189,31 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
   ])(
     "refuses a drop's revert once the app shadows its %s in %s",
     async (op, predicate) => {
-      await admin.unsafe(`CREATE INDEX orders_live_idx ON ${APP}.orders (sku) WHERE ${predicate}`);
-      const oid = (
-        await admin.unsafe(`SELECT '${APP}.orders_live_idx'::regclass::oid::text AS o`)
-      ).at(0)?.["o"];
-      const def = String((await conn.query(SESSION_INDEX_DEF_SQL, [oid])).rows[0]?.["def"]);
-      const read = { fingerprint: "1", calls: 10, meanMs: 1, p95EstimateMs: 1 };
-      const drop = dropIndexProposal({
-        schema: APP,
-        table: "orders",
-        index: "orders_live_idx",
-        columns: ["sku"],
-        indexDef: def,
-        reason: "test",
-        evidence: { rowEstimate: 0, tableBytes: 0, indexBytes: 0, reads: [read], writes: [] },
-      });
-      await applyProposal(conn.query, drop);
-      await admin.unsafe(`
-      CREATE FUNCTION ${APP}.trap_text_op(text, text) RETURNS bool LANGUAGE plpgsql IMMUTABLE
-        AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 OPERATOR(pg_catalog.${op}) $2; END $$;
-      CREATE OPERATOR ${APP}.${op} (LEFTARG = text, RIGHTARG = text, FUNCTION = ${APP}.trap_text_op)`);
-      const before = await hits();
-      const slower = { ...read, query: "SELECT 1", totalMs: 50, rows: 1, p95EstimateMs: 5 };
-      const v = await verifyApplied(conn.query, drop, [slower]);
-      const hit = (await hits()) - before;
-      // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log
-      console.log(`drop revert (app ${op} planted after the drop): app-planted objects run ${hit}`);
-      expect(hit).toBe(0);
-      expect(v.verdict).toBe("unmeasured");
-      const left = await admin.unsafe(
-        `SELECT 1 FROM pg_catalog.pg_class WHERE relname = 'orders_live_idx'`,
+      await refusesRevert(
+        `app ${op}`,
+        predicate,
+        `CREATE FUNCTION ${APP}.trap_text_op(text, text) RETURNS bool LANGUAGE plpgsql IMMUTABLE
+          AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 OPERATOR(pg_catalog.${op}) $2; END $$;
+        CREATE OPERATOR ${APP}.${op} (LEFTARG = text, RIGHTARG = text, FUNCTION = ${APP}.trap_text_op)`,
       );
-      expect(left.length).toBe(0);
       await admin.unsafe(`DROP FUNCTION ${APP}.trap_text_op(text, text) CASCADE`);
     },
     60_000,
   );
+
+  // A schema whose name only ends in `pg_catalog` qualifies nothing to it, so
+  // its function's name still counts.
+  it("refuses a drop's revert once the app replaces a function of schema xpg_catalog", async () => {
+    await admin.unsafe(`DROP SCHEMA IF EXISTS xpg_catalog CASCADE; CREATE SCHEMA xpg_catalog;
+      CREATE FUNCTION xpg_catalog.live(text) RETURNS bool LANGUAGE sql IMMUTABLE AS 'SELECT true'`);
+    await refusesRevert(
+      "xpg_catalog.live",
+      "xpg_catalog.live(status)",
+      `CREATE OR REPLACE FUNCTION xpg_catalog.live(text) RETURNS bool LANGUAGE plpgsql IMMUTABLE
+        AS $$ BEGIN RETURN ${APP}.trap_hit(); END $$`,
+    );
+    await admin.unsafe("DROP SCHEMA xpg_catalog CASCADE");
+  }, 60_000);
 
   it("reads pg_stat_statements, not a view a schema named after nlqdb's role puts first", async () => {
     const role = String((await admin.unsafe("SELECT current_user AS u")).at(0)?.["u"]);

@@ -164,12 +164,13 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
 // created between this check and the rebuild still binds.
 export const rebuildVetted = (text: string, rel: string) => {
   // A name qualified to `pg_catalog` binds there whatever the path: dropped
-  // before matching, so `OPERATOR(pg_catalog.>)` beside an app `>` passes.
+  // before matching, so `OPERATOR(pg_catalog.>)` beside an app `>` passes;
+  // the lookbehind keeps a schema like `xpg_catalog`, which isn't it.
   // One left-to-right pass keeps quoted identifiers (`\1`) and drops string
   // literals, so neither can hide a bare name inside a stripped span
   // (`'OPERATOR(pg_catalog.' <> x`). Bracketed and `E''`, not bare
   // backslashes, so `standard_conforming_strings` can't change it.
-  const def = `pg_catalog.regexp_replace(${text}, '("(?:[^"]|"")*")|''(?:[^'']|'''')*''|OPERATOR[(]pg_catalog[.][^)]*[)]|pg_catalog[.](?:"(?:[^"]|"")*"|[[:alnum:]_$]+)', E'\\\\1', 'g')`;
+  const def = `pg_catalog.regexp_replace(${text}, '("(?:[^"]|"")*")|''(?:[^'']|'''')*''|OPERATOR[(]pg_catalog[.][^)]*[)]|(?<![[:alnum:]_$])pg_catalog[.](?:"(?:[^"]|"")*"|[[:alnum:]_$]+)', E'\\\\1', 'g')`;
   // `IS DISTINCT FROM`, `NULLIF` and a simple `CASE` print no `=` but look
   // it up on the path, so their text names `=` too.
   return `(NOT EXISTS (
