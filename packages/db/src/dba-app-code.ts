@@ -165,7 +165,10 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
 export const rebuildVetted = (text: string, rel: string) => {
   // A name qualified to `pg_catalog` binds there whatever the path: dropped
   // before matching, so `OPERATOR(pg_catalog.>)` beside an app `>` passes.
-  const def = `pg_catalog.regexp_replace(${text}, 'OPERATOR\\(pg_catalog\\.[^)]*\\)|pg_catalog\\.("(?:[^"]|"")*"|[[:alnum:]_$]+)', '', 'g')`;
+  // Bracketed, not backslashed, so `standard_conforming_strings` can't change it.
+  const def = `pg_catalog.regexp_replace(${text}, 'OPERATOR[(]pg_catalog[.][^)]*[)]|pg_catalog[.]("(?:[^"]|"")*"|[[:alnum:]_$]+)', '', 'g')`;
+  // `IS DISTINCT FROM`, `NULLIF` and a simple `CASE` print no `=` but look
+  // it up on the path, so their text names `=` too.
   return `(NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_attribute va
   WHERE va.attrelid = ${rel} AND va.attnum > 0 AND NOT va.attisdropped
@@ -175,7 +178,8 @@ export const rebuildVetted = (text: string, rel: string) => {
     AND pg_catalog.strpos(${def}, pg_catalog.concat(pg_catalog.quote_ident(o.proname), '(')) > 0
 ) AND NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_operator o WHERE ${userNamespace("o.oprnamespace")} AND ${notExtension(REL("pg_operator"), "o.oid")}
-    AND pg_catalog.strpos(${def}, o.oprname::pg_catalog.text) > 0
+    AND (pg_catalog.strpos(${def}, o.oprname::pg_catalog.text) > 0
+      OR (o.oprname = '=' AND ${def} OPERATOR(pg_catalog.~) 'DISTINCT FROM|NULLIF[(]|CASE'))
 ) AND NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_opclass o WHERE ${userNamespace("o.opcnamespace")} AND ${notExtension(REL("pg_opclass"), "o.oid")}
     AND pg_catalog.strpos(${def}, pg_catalog.quote_ident(o.opcname)) > 0
