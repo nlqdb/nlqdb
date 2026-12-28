@@ -176,9 +176,11 @@ describe("verifyApplied on a drop", () => {
   const regressed = [window("r", 5)];
   // Throws `code` on the rebuild, the revert's first statement; the catalog
   // read answers whether an invalid index sits under the name.
+  // The rebuild check answers `vetted` first, and isn't recorded.
   const failing = (code: string, invalid: boolean) => {
     const ran: string[] = [];
     const query: PostgresQueryFn = async (sql, params) => {
+      if (sql.includes("AS ok")) return { rows: [{ ok: true }], rowCount: 1 };
       ran.push(sql.includes("indisvalid") ? `invalid?${JSON.stringify(params)}` : sql);
       if (ran.length === 1) throw Object.assign(new Error("rebuild"), { code });
       const rows = sql.includes("indisvalid") && invalid ? [{ "?column?": 1 }] : [];
@@ -198,6 +200,17 @@ describe("verifyApplied on a drop", () => {
     const { ran, query } = failing("55P03", false);
     await expect(verifyApplied(query, p, regressed)).rejects.toThrow("rebuild");
     expect(ran).toEqual([p.inverse, check]);
+  });
+
+  it("rebuilds nothing once app code shares a name with its definition", async () => {
+    const ran: string[] = [];
+    const query: PostgresQueryFn = async (sql) => {
+      ran.push(sql);
+      return { rows: sql.includes("AS ok") ? [{ ok: false }] : [], rowCount: 1 };
+    };
+    const v = await verifyApplied(query, p, regressed);
+    expect(v.verdict).toBe("unmeasured");
+    expect(ran).not.toContain(p.inverse);
   });
 
   it("never drops an index under a name it didn't rebuild", async () => {

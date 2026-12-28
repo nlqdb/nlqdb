@@ -9,7 +9,8 @@
 // Planning is guarded by a denylist (`APP_CODE_NAMES_SQL`; it folds only
 // constants, and `pg_stat_statements` stores them as `$n`); a rewrite or
 // rebuild by an allowlist (`vettedCodeOnly`), since it runs per row whatever
-// the planner would fold. Neither sees what only a superuser can plant: an
+// the planner would fold; a drop's revert also by a name check on the text it
+// replays (`rebuildVetted`). Neither sees what only a superuser can plant: an
 // object in `pg_catalog`, an event trigger.
 
 const REL = (catalog: string) => `'pg_catalog.${catalog}'::pg_catalog.regclass::pg_catalog.oid`;
@@ -55,6 +56,14 @@ function notExtension(classid: string, objid: string): string {
       SELECT x.extowner UNION ALL ${owners})))`;
 }
 
+// No cast backed by a trusted-language app function, database-wide (a
+// range's own multirange cast is internal, and only a superuser writes C).
+const APP_CASTS = ` AND NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_cast vc JOIN pg_catalog.pg_proc vp ON vp.oid = vc.castfunc
+    JOIN pg_catalog.pg_language vl ON vl.oid = vp.prolang AND vl.lanpltrusted
+  WHERE ${userNamespace("vp.pronamespace")} AND ${notExtension(REL("pg_proc"), "vp.oid")}
+)`;
+
 // The allowlist a rewrite or rebuild needs (`ROADMAP` § 0): true when the
 // table `rel` (an oid expression) holds only vetted code, refusing whatever
 // it can't vouch for rather than enumerating how app code runs.
@@ -90,9 +99,8 @@ function notExtension(classid: string, objid: string): string {
 //   owner may create one, so no cast created since, even mid-apply, can bind.
 //
 // `index` (a drop's): the revert's `CREATE INDEX` text could bind any cast,
-// and nothing locks `pg_cast`, so a cast backed by a trusted-language app
-// function is refused database-wide (a range's own multirange cast is
-// internal, and only a superuser writes C).
+// and nothing locks `pg_cast`, so an app cast is refused (`APP_CASTS`); the
+// revert re-checks what binds since (`rebuildVetted`).
 export const vettedCodeOnly = (rel: string, scope: { index: string } | { column: string }) => {
   const index = "index" in scope ? scope.index : undefined;
   const column = "column" in scope ? scope.column : undefined;
@@ -105,13 +113,7 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
     ? `AND va.attnum IN (SELECT vc.refobjsubid FROM pg_catalog.pg_depend vc WHERE vc.classid = ${REL("pg_class")}
         AND vc.objid = ${index} AND vc.refclassid = ${REL("pg_class")} AND vc.refobjid = ${rel})`
     : "";
-  const casts = index
-    ? ` AND NOT EXISTS (
-  SELECT 1 FROM pg_catalog.pg_cast vc JOIN pg_catalog.pg_proc vp ON vp.oid = vc.castfunc
-    JOIN pg_catalog.pg_language vl ON vl.oid = vp.prolang AND vl.lanpltrusted
-  WHERE ${userNamespace("vp.pronamespace")} AND ${notExtension(REL("pg_proc"), "vp.oid")}
-)`
-    : "";
+  const casts = index ? APP_CASTS : "";
   const rewrite = column
     ? `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits vh WHERE vh.inhparent = ${rel})
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint vk WHERE vk.conrelid = ${rel}
@@ -146,6 +148,52 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
       OR (vd.refclassid IN (${REL("pg_proc")}, ${REL("pg_operator")}, ${REL("pg_opclass")}, ${REL("pg_opfamily")})
         AND NOT (${APP_REF("vd")})))
 )${casts})`;
+};
+
+// A drop's revert replays the index's stored definition (`def`, an SQL text
+// expression) bare on the session's path, so a function, operator, operator
+// class or type the app creates after the drop under a name the text holds
+// can bind in the rebuild and run on every row: an exact-type `<>` first on
+// the path outranks `pg_catalog`'s. True when no such object exists — one
+// that isn't built in or an extension's — and each column of `rel` the
+// text names is still of a vetted type, with no app cast. Not a pinned path:
+// `CONCURRENTLY` refuses a transaction, and a session `SET search_path`
+// leaks onto the next client's backend behind a transaction-mode pooler.
+// Matched as substrings of the whole text, string literals and
+// `pg_catalog`-qualified names included, so a near-miss name refuses, never
+// passes; a type by its bare or schema-qualified name, as printed off the
+// path, after `::`, `AS ` (`XMLSERIALIZE`) or `RETURNING ` (a JSON
+// constructor), which print no `::` but coerce to it per row.
+// `IS DISTINCT FROM`, `NULLIF` and a simple `CASE` print no `=` but look it
+// up on the path, so their text names `=` too. A btree build also plans a
+// parallel scan of `rel`, folding constant calls in its statistics objects'
+// expressions, which the text never names, so one referencing app code
+// refuses. An object created between this check and the rebuild still binds.
+export const rebuildVetted = (def: string, rel: string) => {
+  return `(NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_statistic_ext s JOIN pg_catalog.pg_depend d
+    ON d.classid = ${REL("pg_statistic_ext")} AND d.objid = s.oid
+  WHERE s.stxrelid = ${rel} AND ${APP_REF("d")}
+) AND NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_attribute va
+  WHERE va.attrelid = ${rel} AND va.attnum > 0 AND NOT va.attisdropped
+    AND pg_catalog.strpos(${def}, pg_catalog.quote_ident(va.attname)) > 0 AND NOT ${vettedType("va.atttypid")}
+) AND NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_proc o WHERE ${userNamespace("o.pronamespace")} AND ${notExtension(REL("pg_proc"), "o.oid")}
+    AND pg_catalog.strpos(${def}, pg_catalog.concat(pg_catalog.quote_ident(o.proname), '(')) > 0
+) AND NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_operator o WHERE ${userNamespace("o.oprnamespace")} AND ${notExtension(REL("pg_operator"), "o.oid")}
+    AND (pg_catalog.strpos(${def}, o.oprname::pg_catalog.text) > 0
+      OR (o.oprname = '=' AND ${def} OPERATOR(pg_catalog.~) 'DISTINCT FROM|NULLIF[(]|CASE'))
+) AND NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_opclass o WHERE ${userNamespace("o.opcnamespace")} AND ${notExtension(REL("pg_opclass"), "o.oid")}
+    AND pg_catalog.strpos(${def}, pg_catalog.quote_ident(o.opcname)) > 0
+) AND NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_type o CROSS JOIN (VALUES ('::'), ('AS '), ('RETURNING ')) p(before)
+  WHERE ${userNamespace("o.typnamespace")} AND ${notExtension(REL("pg_type"), "o.oid")}
+    AND (pg_catalog.strpos(${def}, pg_catalog.concat(p.before, pg_catalog.quote_ident(o.typname))) > 0
+      OR pg_catalog.strpos(${def}, pg_catalog.concat(p.before, o.typnamespace::pg_catalog.regnamespace, '.', pg_catalog.quote_ident(o.typname))) > 0)
+)${APP_CASTS})`;
 };
 
 // True when only a superuser or nlqdb's own role may create a cast on the type

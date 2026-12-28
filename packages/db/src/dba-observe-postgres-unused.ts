@@ -17,11 +17,12 @@
 // ones (a failed `CONCURRENTLY` build is Tier 0's to clear), partitions'
 // indexes (dropped only with their parent's), and a clustered index or one in
 // its own tablespace (`pg_get_indexdef` restores neither, so the revert
-// wouldn't be exact), or one holding unvetted code (`dba-app-code.ts`),
-// which the revert's rebuild could run on every row. Nor is an index on a table no app read or write of the
+// wouldn't be exact), or one holding unvetted code, or whose definition a
+// name of app code could rebind (`dba-app-code.ts`), which the revert's
+// rebuild could run on every row. Nor is an index on a table no app read or write of the
 // window named: verify could measure neither a gain nor a regression.
 
-import { vettedCodeOnly } from "./dba-app-code.ts";
+import { rebuildVetted, vettedCodeOnly } from "./dba-app-code.ts";
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
 import { namedRelations } from "./dba-observe-postgres-workload.ts";
 import {
@@ -32,6 +33,19 @@ import {
 import { withDbaSpan, withObserveSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
 import { SESSION_INDEX_DEF_SQL } from "./postgres-byo.ts";
+import { quoteIdent } from "./render-byo-postgres.ts";
+
+// A drop's revert replays the definition as printed on the session's path:
+// refused once the app has planted code under a name it holds
+// (`rebuildVetted`). Observe asks too, so a drop is proposed only while its
+// revert would run.
+const REBUILD_VETTED_SQL = `SELECT ${rebuildVetted("$1::pg_catalog.text", "$2::pg_catalog.text::pg_catalog.regclass::pg_catalog.oid")} AS ok`;
+
+export async function isRebuildVetted(query: PostgresQueryFn, proposal: DropIndexProposal) {
+  const table = `${quoteIdent(proposal.schema)}.${quoteIdent(proposal.table)}`;
+  const { rows } = await query(REBUILD_VETTED_SQL, [proposal.inverse, table]);
+  return rows[0]?.["ok"] === true;
+}
 
 // Index oid → its `idx_scan` count.
 export type IndexScanSnapshot = Map<string, number>;
@@ -150,23 +164,22 @@ export function observeUnusedIndexes(
       if (typeof indexDef !== "string") continue;
       const index = String(r["index_name"]);
       const columns = JSON.parse(String(r["columns"])) as string[];
-      proposals.push(
-        dropIndexProposal({
-          schema,
-          table,
-          index,
-          columns,
-          indexDef,
-          reason: `No query used the index ${index} on ${table}(${columns.join(", ")}) over the window, while ${writeCalls} writes kept it up to date; dropping it saves that upkeep and its ${Math.round(Number(r["index_bytes"]) / 1024)} kB.`,
-          evidence: {
-            rowEstimate: Number(r["row_estimate"]),
-            tableBytes: Number(r["table_bytes"]),
-            indexBytes: Number(r["index_bytes"]),
-            reads,
-            writes,
-          },
-        }),
-      );
+      const proposal = dropIndexProposal({
+        schema,
+        table,
+        index,
+        columns,
+        indexDef,
+        reason: `No query used the index ${index} on ${table}(${columns.join(", ")}) over the window, while ${writeCalls} writes kept it up to date; dropping it saves that upkeep and its ${Math.round(Number(r["index_bytes"]) / 1024)} kB.`,
+        evidence: {
+          rowEstimate: Number(r["row_estimate"]),
+          tableBytes: Number(r["table_bytes"]),
+          indexBytes: Number(r["index_bytes"]),
+          reads,
+          writes,
+        },
+      });
+      if (await isRebuildVetted(query, proposal)) proposals.push(proposal);
     }
     return proposals.sort(
       (a, b) => b.evidence.indexBytes - a.evidence.indexBytes || a.index.localeCompare(b.index),

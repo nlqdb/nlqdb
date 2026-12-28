@@ -8,6 +8,7 @@
 // inverse is the one stored on the proposal, never re-derived.
 
 import { OWNS_AUTOVACUUM } from "./dba-observe-postgres-autovacuum.ts";
+import { isRebuildVetted } from "./dba-observe-postgres-unused.ts";
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
 import type {
   AutovacuumProposal,
@@ -225,8 +226,8 @@ async function isStillRetyped(query: PostgresQueryFn, proposal: RetypeColumnProp
   return rows.length > 0;
 }
 
-// Whether nlqdb's change is still in place to undo; a verdict that says why
-// not, if it isn't.
+// Whether nlqdb's change is still in place, and safe, to undo; a verdict that
+// says why not, if it isn't.
 async function stillOurs(
   query: PostgresQueryFn,
   proposal: PostgresProposal,
@@ -235,6 +236,12 @@ async function stillOurs(
     return {
       verdict: "unmeasured",
       reason: `its table ran slower, but ${proposal.table}'s autovacuum scale factor was changed since the tune; not reset, so the owner's setting stands`,
+    };
+  }
+  if (proposal.kind === "drop_index" && !(await isRebuildVetted(query, proposal))) {
+    return {
+      verdict: "unmeasured",
+      reason: `its table ran slower, but code outside pg_catalog and extensions now shares a name with ${proposal.index}'s definition (a function, operator, operator class, type or cast), a statistics object on its table calls such code, or a column it names changed type, which its rebuild could run; not rebuilt`,
     };
   }
   if (proposal.kind === "retype_column" && !(await isStillRetyped(query, proposal))) {
