@@ -60,26 +60,28 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
 
 - **Type:** decision · ⏱ ~2 min · since 2026-11-13
 - **Done so far:** the spike Postgres's one applied index (run 283),
-  re-read on its due date (11-19, run 301, 227.9 h after the apply): its hot
-  fingerprint went **p95 est. 65.214 → 1.976 ms** (33×; mean 7.706 →
-  0.345 ms; 32,562 calls before, **4,627 since**), judged **keep** by the
-  loop's verify — [`scorecard.md`](docs/scorecard.md) row 16. `GLOBAL-043`
-  item 10 makes pass "a measured delta the founder would pay for"; only the
-  founder can say that. Default until called: nothing is deleted.
-- **Ask:** recommended (c) — gain fading, last window · call on honest
-  numbers · deletion waits longer · pass on cumulative 3.2×. A pass also
+  judged **keep** once by the loop's verify (77.9 h after the apply: p95 est.
+  65.214 → 1.698 ms; 33× on 11-19) — [`scorecard.md`](docs/scorecard.md)
+  row 16. The gain has not held: CI now prints the window since its last
+  stored read, and the latest — **12-28 02:47 → 08:45 UTC, 6.0 h, 115 calls
+  — ran mean 19.43 ms, p95 est. 71.75 ms, slower than before the index**
+  (7.706 / 65.214 ms), while the plan still uses the index (132 scans).
+  Cumulative since the apply: 26,428 calls, p95 est. 21.05 ms (3.1×).
+  `GLOBAL-043` item 10 makes pass "a measured delta the founder would pay
+  for"; only the founder can say that. Default until called: nothing is
+  deleted.
+- **Ask:** recommended (c) — latest window slower than before · a day-scale
+  read first · deletion waits a day · call now on cumulative. A pass also
   unblocks the ROADMAP's spike `/blog` post. Options: (a) **pass** — p95
-  est. 65.2 → 20.2 ms cumulative (3.2×), ≈ 41 ms last window; (b) **fail**
-  — evidence kept, nothing deleted; (c) **wait** for `ROADMAP.md` § 0's
-  windowed read, then call. Reply in chat; the agent records it in
-  [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
-- **Re-read 12-23 (run 360, 1,037.7 h after the apply):** 23,678 calls
-  since, mean 2.476 ms, **p95 est. 18.646 ms** — still keep (3.5× under
-  65.214 ms), but the 33× of 11-19 has not held.
-- **Re-read 12-26 (CI, 1,122.1 h):** 25,481 calls since, p95 est.
-  20.222 ms cumulative; diffed from the 12-24 read, the last 932 calls ran
-  **mean 8.81 ms, p95 est. ≈ 41 ms** (before: 7.706 / 65.214 ms) — the
-  gain is fading; `ROADMAP.md` § 0 now reads each window.
+  est. 65.2 → 21.0 ms cumulative (3.1×), 71.8 ms latest 6 h; (b) **fail**
+  — evidence kept, nothing deleted; (c) **wait** for the first day-scale
+  window CI prints (a run after 12-28 ~22:47 UTC), then call. Reply in
+  chat; the agent records it in [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
+- **Windows since the apply** (p95 est.; before the index 65.214 ms):
+  12-23 → 12-24 ≈ 28 ms; 12-24 → 12-26 ≈ 41 ms; 12-27 16:22 → 12-28 02:47
+  ≈ 43 ms (206 calls) — all diffed by hand from cumulative reads; 12-28
+  02:47 → 08:45 **71.75 ms** (115 calls, mean 19.43 ms) — CI's first
+  printed window.
 
 ## Confirm the playbook starts before the spike call
 

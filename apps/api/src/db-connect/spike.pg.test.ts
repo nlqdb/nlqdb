@@ -12,7 +12,8 @@
 // `pg_stat_statements` (whose own reset may differ; both are logged). Kind 2
 // too: the tables `observeAutovacuumLag` would tune and their dead shares. The one write is
 // the second case's: with `SPIKE_APPLY=1` it runs `spike-apply.ts`, which
-// applies the spike's ONE index and measures it after (`GLOBAL-043` item 10).
+// applies the spike's ONE index and measures it after (`GLOBAL-043` item 10),
+// storing a daily read of its counters on the index's comment.
 //
 // It prints KPI A on a real DB (connection string → proposals in the ledger)
 // and whether Tier 1 can read the workload under the secret's role. CI logs are
@@ -335,7 +336,15 @@ describe.skipIf(!url)("the attach door on the spike Postgres, then its one index
                       step.after
                         ? `${step.after.calls} calls, mean ${ms(step.after.meanMs)}, p95 est. ${ms(step.after.p95EstimateMs)}, ${(step.after.rows / step.after.calls).toFixed(2)} rows per call`
                         : "0 calls"
-                    }; verdict ${step.verification?.verdict ?? "pending (window open)"}`
+                    }; latest window: ${
+                      step.latest
+                        ? `${(step.latest.sinceSec / 3600).toFixed(1)} h, ${
+                            step.latest.window
+                              ? `${step.latest.window.calls} calls, mean ${ms(step.latest.window.meanMs)}, p95 est. ${ms(step.latest.window.p95EstimateMs)}`
+                              : "0 calls"
+                          }, ${step.latest.idxScans} index scans`
+                        : "none yet (first read stored)"
+                    }; plan uses the index ${step.planUsesIndex ?? "unplanned"}; verdict ${step.verification ? `${step.verification.verdict} (judged once, at the verify)` : "pending (window open)"}`
                   : ""
               }`;
         // biome-ignore lint/suspicious/noConsole: the spike's KPI B / C reading belongs in the CI log

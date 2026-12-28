@@ -1,16 +1,18 @@
 // The spike's apply step (`spike-apply.ts`) on a synthetic Postgres before it
 // ever runs on the spike: it defers when busy or with nothing to apply,
 // applies one index with its counters, re-reads the fingerprint after the
-// apply, keeps a faster index once the window passed, reverts a regression
-// (and finishes a revert a cancelled run left half done), and never applies
-// a second index. Runs only when `PG_TEST_URL` is set (CI's
+// apply, stores a read a day and prints the window since one at least a day
+// old, sees the index in the lookup's plan (and skips planning once an app
+// operator could run in it), keeps a faster index once the window passed,
+// reverts a regression (and finishes a revert a cancelled run left half
+// done), and never applies a second index. Runs only when `PG_TEST_URL` is set (CI's
 // `test-dba-postgres` job).
 
 import { createRequire } from "node:module";
 import { createIndexProposal, openByoPostgres, snapshotPostgresStatements } from "@nlqdb/db";
 import { describe, expect, it } from "vitest";
 import { VERIFY_WINDOW_SEC } from "../dba-verbs.ts";
-import { readNote, spikeApplyStep } from "./spike-apply.ts";
+import { READ_EVERY_SEC, readNote, spikeApplyStep } from "./spike-apply.ts";
 
 type Sql = {
   unsafe: (q: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
@@ -112,6 +114,42 @@ describe.skipIf(!url)("the spike's apply step on a synthetic Postgres", () => {
       if (early.step !== "measured") throw new Error("not measured");
       expect(early.after?.calls).toBe(40);
       expect(early.verification).toBeUndefined();
+      // The first read is stored; there is no window before it yet.
+      expect(early.latest).toBeNull();
+      expect(early.note.reads).toHaveLength(1);
+      expect(early.planUsesIndex).toBe(true);
+
+      // Inside a day: the window since that read, and no second read stored.
+      await runLookups(target, 15);
+      const sameDay = await spikeApplyStep(conn.query, [proposal], now + 120);
+      if (sameDay.step !== "measured") throw new Error("not measured");
+      expect(sameDay.latest).toMatchObject({ sinceSec: 60, window: { calls: 15 } });
+      // Backends flush index-scan stats asynchronously: a count, not an exact one.
+      expect(sameDay.latest?.idxScans).toBeGreaterThan(0);
+      expect(sameDay.note.reads).toHaveLength(1);
+
+      // A day on: the window since the stored read, and a second read stored.
+      await runLookups(target, 5);
+      const nextDay = await spikeApplyStep(conn.query, [proposal], now + 60 + READ_EVERY_SEC);
+      if (nextDay.step !== "measured") throw new Error("not measured");
+      expect(nextDay.latest).toMatchObject({ sinceSec: READ_EVERY_SEC, window: { calls: 20 } });
+      expect(nextDay.note.reads).toHaveLength(2);
+      // Minutes later the window still starts at the read a day old, not the new one.
+      const after = await spikeApplyStep(conn.query, [proposal], now + 120 + READ_EVERY_SEC);
+      expect(after.step === "measured" && after.latest?.sinceSec).toBe(60 + READ_EVERY_SEC);
+      // An app operator on the lookup's column: planning could run it, so the
+      // plan isn't read (Tier 1's skip). `pg_catalog`'s `>` still binds.
+      await conn.query(
+        "CREATE FUNCTION app_gt(int, int) RETURNS bool LANGUAGE sql IMMUTABLE AS 'SELECT $1 > $2'",
+        [],
+      );
+      await conn.query(
+        "CREATE OPERATOR public.> (LEFTARG = int, RIGHTARG = int, FUNCTION = app_gt)",
+        [],
+      );
+      const guarded = await spikeApplyStep(conn.query, [proposal], now + 180 + READ_EVERY_SEC);
+      expect(guarded.step === "measured" && guarded.planUsesIndex).toBeNull();
+      await conn.query("DROP FUNCTION app_gt(int, int) CASCADE", []);
 
       // After it: the index serves the lookup faster than the scan did — kept, once.
       const judged = await spikeApplyStep(conn.query, [proposal], now + VERIFY_WINDOW_SEC);
