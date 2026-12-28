@@ -160,13 +160,16 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
 // `CONCURRENTLY` refuses a transaction, and a session `SET search_path`
 // leaks onto the next client's backend behind a transaction-mode pooler.
 // Matched as substrings, so a near-miss name refuses, never passes; a name
-// qualified to `pg_catalog` is skipped. An object
+// qualified to `pg_catalog`, or inside a string literal, is skipped. An object
 // created between this check and the rebuild still binds.
 export const rebuildVetted = (text: string, rel: string) => {
   // A name qualified to `pg_catalog` binds there whatever the path: dropped
   // before matching, so `OPERATOR(pg_catalog.>)` beside an app `>` passes.
-  // Bracketed, not backslashed, so `standard_conforming_strings` can't change it.
-  const def = `pg_catalog.regexp_replace(${text}, 'OPERATOR[(]pg_catalog[.][^)]*[)]|pg_catalog[.]("(?:[^"]|"")*"|[[:alnum:]_$]+)', '', 'g')`;
+  // One left-to-right pass keeps quoted identifiers (`\1`) and drops string
+  // literals, so neither can hide a bare name inside a stripped span
+  // (`'OPERATOR(pg_catalog.' <> x`). Bracketed and `E''`, not bare
+  // backslashes, so `standard_conforming_strings` can't change it.
+  const def = `pg_catalog.regexp_replace(${text}, '("(?:[^"]|"")*")|''(?:[^'']|'''')*''|OPERATOR[(]pg_catalog[.][^)]*[)]|pg_catalog[.](?:"(?:[^"]|"")*"|[[:alnum:]_$]+)', E'\\\\1', 'g')`;
   // `IS DISTINCT FROM`, `NULLIF` and a simple `CASE` print no `=` but look
   // it up on the path, so their text names `=` too.
   return `(NOT EXISTS (

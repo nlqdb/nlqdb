@@ -146,12 +146,14 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
 
   // Each after the drop, an exact-type operator first on the owner's path that
   // the definition's bare one would bind and the rebuild run on every row:
-  // a printed `<>`, and the `=` that `IS DISTINCT FROM` looks up unprinted.
+  // a printed `<>`, the `=` that `IS DISTINCT FROM` looks up unprinted, and a
+  // `<>` after a literal that reads like a `pg_catalog`-qualified operator.
   it.each([
     ["<>", "status <> 'void'"],
     ["=", "status IS DISTINCT FROM 'void'"],
+    ["<>", "'OPERATOR(pg_catalog.' <> status"],
   ])(
-    "refuses a drop's revert once the app shadows its %s",
+    "refuses a drop's revert once the app shadows its %s in %s",
     async (op, predicate) => {
       await admin.unsafe(`CREATE INDEX orders_live_idx ON ${APP}.orders (sku) WHERE ${predicate}`);
       const oid = (
