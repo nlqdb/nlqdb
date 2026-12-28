@@ -165,9 +165,15 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
 // path, after `::`, `AS ` (`XMLSERIALIZE`) or `RETURNING ` (a JSON
 // constructor), which print no `::` but coerce to it per row. An object created between this check and the rebuild still binds.
 // `IS DISTINCT FROM`, `NULLIF` and a simple `CASE` print no `=` but look it
-// up on the path, so their text names `=` too.
+// up on the path, so their text names `=` too. A btree build also plans a
+// parallel scan of `rel`, folding constant calls in its statistics objects'
+// expressions, which the text never names, so one referencing app code refuses.
 export const rebuildVetted = (def: string, rel: string) => {
   return `(NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_statistic_ext s JOIN pg_catalog.pg_depend d
+    ON d.classid = ${REL("pg_statistic_ext")} AND d.objid = s.oid
+  WHERE s.stxrelid = ${rel} AND ${APP_REF("d")}
+) AND NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_attribute va
   WHERE va.attrelid = ${rel} AND va.attnum > 0 AND NOT va.attisdropped
     AND pg_catalog.strpos(${def}, pg_catalog.quote_ident(va.attname)) > 0 AND NOT ${vettedType("va.atttypid")}

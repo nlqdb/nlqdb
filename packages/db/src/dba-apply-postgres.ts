@@ -241,7 +241,7 @@ async function stillOurs(
   if (proposal.kind === "drop_index" && !(await isRebuildVetted(query, proposal))) {
     return {
       verdict: "unmeasured",
-      reason: `its table ran slower, but code outside pg_catalog and extensions now shares a name with ${proposal.index}'s definition (a function, operator, operator class, type or cast), or a column it names changed type, which its rebuild could run on every row; not rebuilt`,
+      reason: `its table ran slower, but code outside pg_catalog and extensions now shares a name with ${proposal.index}'s definition (a function, operator, operator class, type or cast), a statistics object on its table calls such code, or a column it names changed type, which its rebuild could run; not rebuilt`,
     };
   }
   if (proposal.kind === "retype_column" && !(await isStillRetyped(query, proposal))) {

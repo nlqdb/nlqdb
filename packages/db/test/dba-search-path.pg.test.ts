@@ -242,6 +242,19 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
     await admin.unsafe(`DROP DOMAIN ${APP}.text`);
   }, 60_000);
 
+  // A statistics object's expression names nothing in the text, yet a btree
+  // build plans a parallel scan of the table, folding its constant calls.
+  it("refuses a drop's revert once the app adds a statistics object calling its code", async () => {
+    await refusesRevert(
+      "statistics object",
+      "sku IS NOT NULL",
+      `CREATE FUNCTION ${APP}.trap_text(text) RETURNS text LANGUAGE plpgsql IMMUTABLE
+        AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1; END $$;
+      CREATE STATISTICS ${APP}.trap_stats ON (sku || ${APP}.trap_text('k')) FROM ${APP}.orders`,
+    );
+    await admin.unsafe(`DROP FUNCTION ${APP}.trap_text(text) CASCADE`);
+  }, 60_000);
+
   it("reads pg_stat_statements, not a view a schema named after nlqdb's role puts first", async () => {
     const role = String((await admin.unsafe("SELECT current_user AS u")).at(0)?.["u"]);
     await admin.unsafe(`CREATE SCHEMA "${role}"`);
