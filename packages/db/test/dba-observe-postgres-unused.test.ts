@@ -6,24 +6,29 @@ import { SESSION_INDEX_DEF_SQL } from "../src/postgres-byo.ts";
 const DEF = "CREATE INDEX calls_region_idx ON app.calls USING btree (region)";
 
 // One droppable index on `calls`, unscanned since the snapshot; its definition
-// is read on its own, on the session's path.
-const query: PostgresQueryFn = async (text, params) => ({
-  rows:
-    text === SESSION_INDEX_DEF_SQL
-      ? [{ def: params?.[0] === "42" ? DEF : null }]
-      : [
-          {
-            oid: "42",
-            index_name: "calls_region_idx",
-            table_name: "calls",
-            scans: 3,
-            index_bytes: 8192,
-            row_estimate: 1000,
-            table_bytes: 65536,
-            columns: '["region"]',
-          },
-        ],
-});
+// is read on its own, on the session's path, and its rebuild checked (`vetted`).
+const db =
+  (vetted: boolean): PostgresQueryFn =>
+  async (text, params) => ({
+    rows:
+      text === SESSION_INDEX_DEF_SQL
+        ? [{ def: params?.[0] === "42" ? DEF : null }]
+        : text.includes("AS ok")
+          ? [{ ok: vetted }]
+          : [
+              {
+                oid: "42",
+                index_name: "calls_region_idx",
+                table_name: "calls",
+                scans: 3,
+                index_bytes: 8192,
+                row_estimate: 1000,
+                table_bytes: 65536,
+                columns: '["region"]',
+              },
+            ],
+  });
+const query = db(true);
 
 const seen = (fingerprint: string, sql: string): FingerprintWindow => ({
   fingerprint,
@@ -63,6 +68,14 @@ describe("observeUnusedIndexes", () => {
       await observeUnusedIndexes(query, "app", new Map([["42", 3]]), [
         seen("analyze", "ANALYZE app.calls"),
         seen("own", "SELECT s.calls FROM pg_stat_statements s"),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("proposes nothing whose revert's rebuild app code could rebind", async () => {
+    expect(
+      await observeUnusedIndexes(db(false), "app", new Map([["42", 3]]), [
+        seen("w", "INSERT INTO app.calls (region) VALUES ($1)"),
       ]),
     ).toEqual([]);
   });

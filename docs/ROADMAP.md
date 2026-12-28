@@ -12,7 +12,6 @@ are defined in `GLOBAL-043` item 9.
 
 Agent-found defects on kept surfaces. Number: the scorecard row each names.
 
-- [ ] Re-check a drop's revert before it rebuilds: the inverse is the `CREATE INDEX CONCURRENTLY` text `pg_get_indexdef` gave at observe time, run on the session's unpinned `search_path` with no re-check, so an operator or implicit cast the app adds after the drop (an exact-type `<>` in a `"$user"` schema, a database-level `search_path`) binds in the rebuild and runs per row — as the table's owner, which Postgres runs index builds as, not as nlqdb (run 368's review: 100 trap hits on 100 rows). Re-run `vettedCodeOnly`'s test on the table's columns before the rebuild and pin the path for the `CONCURRENTLY` statement. Number: app-code paths in a revert 1 → 0.
 - [ ] Scope Tier 1's app-code filter to the schema a name resolves in: `APP_CODE_NAMES_SQL` (`dba-app-code.ts`) returns bare `relname`s database-wide and `namesAppCode` matches any identifier, so one schema's `orders` with an app-function index stops Tier 1 planning every other schema's `orders` statement, schema-qualified ones included. That is lost index proposals on schema-per-tenant or `archive.orders`-style databases, and it turned `main`'s CI red when two test files shared a database (#1390). Return `nspname` with each name and skip only a reference that is unqualified or qualified to that schema. Seed two schemas' `orders` in one `.pg` test. Number: Tier 1 window statements wrongly skipped as app code on that seed, 1 → 0 (KPI B).
 
 ## 1b — Real-traffic proof

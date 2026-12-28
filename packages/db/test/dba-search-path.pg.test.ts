@@ -11,6 +11,7 @@ import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   applyProposal,
+  dropIndexProposal,
   observeAutovacuumLag,
   observeClosedTextColumns,
   observePostgresCatalog,
@@ -21,7 +22,11 @@ import {
   statementWindow,
   verifyApplied,
 } from "../src/index.ts";
-import { type ByoPostgresConnection, openByoPostgres } from "../src/postgres-byo.ts";
+import {
+  type ByoPostgresConnection,
+  openByoPostgres,
+  SESSION_INDEX_DEF_SQL,
+} from "../src/postgres-byo.ts";
 
 const url = process.env["PG_TEST_URL"];
 const APP = "path_app";
@@ -137,6 +142,47 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
     // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log
     console.log(`search_path (owner's reordered path): app-planted objects run ${hit}`);
     expect(hit).toBe(0);
+  }, 60_000);
+
+  it("refuses a drop's revert once the app shadows a name its definition holds", async () => {
+    await admin.unsafe(
+      `CREATE INDEX orders_live_idx ON ${APP}.orders (sku) WHERE status <> 'void'`,
+    );
+    const oid = (
+      await admin.unsafe(`SELECT '${APP}.orders_live_idx'::regclass::oid::text AS o`)
+    ).at(0)?.["o"];
+    const def = String((await conn.query(SESSION_INDEX_DEF_SQL, [oid])).rows[0]?.["def"]);
+    const read = { fingerprint: "1", calls: 10, meanMs: 1, p95EstimateMs: 1 };
+    const drop = dropIndexProposal({
+      schema: APP,
+      table: "orders",
+      index: "orders_live_idx",
+      columns: ["sku"],
+      indexDef: def,
+      reason: "test",
+      evidence: { rowEstimate: 0, tableBytes: 0, indexBytes: 0, reads: [read], writes: [] },
+    });
+    await applyProposal(conn.query, drop);
+    // After the drop: an exact-type `<>` first on the owner's path, which the
+    // definition's bare `<>` would bind and the rebuild run on every row.
+    await admin.unsafe(`
+      CREATE FUNCTION ${APP}.trap_text_ne(text, text) RETURNS bool LANGUAGE plpgsql IMMUTABLE
+        AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1 OPERATOR(pg_catalog.<>) $2; END $$;
+      CREATE OPERATOR ${APP}.<> (LEFTARG = text, RIGHTARG = text, FUNCTION = ${APP}.trap_text_ne)`);
+    const before = await hits();
+    const slower = { ...read, query: "SELECT 1", totalMs: 50, rows: 1, p95EstimateMs: 5 };
+    const v = await verifyApplied(conn.query, drop, [slower]);
+    const hit = (await hits()) - before;
+    // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log
+    console.log(
+      `drop revert (app operator planted after the drop): app-planted objects run ${hit}`,
+    );
+    expect(hit).toBe(0);
+    expect(v.verdict).toBe("unmeasured");
+    const left = await admin.unsafe(
+      `SELECT 1 FROM pg_catalog.pg_class WHERE relname = 'orders_live_idx'`,
+    );
+    expect(left.length).toBe(0);
   }, 60_000);
 
   it("reads pg_stat_statements, not a view a schema named after nlqdb's role puts first", async () => {
