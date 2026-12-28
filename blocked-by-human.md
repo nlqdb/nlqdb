@@ -66,12 +66,11 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   loop's verify — [`scorecard.md`](docs/scorecard.md) row 16. `GLOBAL-043`
   item 10 makes pass "a measured delta the founder would pay for"; only the
   founder can say that. Default until called: nothing is deleted.
-- **Ask:** recommended (c) — gain fading, last window · call on honest
-  numbers · deletion waits longer · pass on cumulative 3.2×. A pass also
+- **Ask:** recommended (c) — window read ships today · a day-scale window first · deletion waits a day · pass on cumulative 3.2×. A pass also
   unblocks the ROADMAP's spike `/blog` post. Options: (a) **pass** — p95
-  est. 65.2 → 20.2 ms cumulative (3.2×), ≈ 41 ms last window; (b) **fail**
-  — evidence kept, nothing deleted; (c) **wait** for `ROADMAP.md` § 0's
-  windowed read, then call. Reply in chat; the agent records it in
+  est. 65.2 → 20.6 ms cumulative (3.2×), ≈ 43 ms last window; (b) **fail**
+  — evidence kept, nothing deleted; (c) **wait** for the first day-scale
+  window CI prints (from 12-28 ~23:00 UTC), then call. Reply in chat; the agent records it in
   [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
 - **Re-read 12-23 (run 360, 1,037.7 h after the apply):** 23,678 calls
   since, mean 2.476 ms, **p95 est. 18.646 ms** — still keep (3.5× under
@@ -79,7 +78,12 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
 - **Re-read 12-26 (CI, 1,122.1 h):** 25,481 calls since, p95 est.
   20.222 ms cumulative; diffed from the 12-24 read, the last 932 calls ran
   **mean 8.81 ms, p95 est. ≈ 41 ms** (before: 7.706 / 65.214 ms) — the
-  gain is fading; `ROADMAP.md` § 0 now reads each window.
+  gain is fading.
+- **Re-read 12-28 (run 369, CI on #1391, 1,157.9 h):** the job now stores
+  a daily read and prints the window since it; the generic plan **still
+  uses the index**. Diffed by hand: 12-27 16:22 → 12-28 02:47, 206 calls,
+  **mean ≈ 12.0 ms, p95 est. ≈ 43 ms** — p95 1.5× under 65.214 ms, mean
+  above the 7.706 ms before.
 
 ## Confirm the playbook starts before the spike call
 
