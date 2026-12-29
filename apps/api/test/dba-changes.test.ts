@@ -114,6 +114,8 @@ describe("decideProposal", () => {
         resolve: async () => ["93.184.216.34"],
         buildPostgresQuery: () => ({
           query: async (text: string) => {
+            // The build's statistics check (`buildVetted`) passes, unrecorded.
+            if (text.startsWith("SELECT NOT EXISTS")) return { rows: [{ ok: true }], rowCount: 1 };
             sent.push(text);
             if (fail && text.startsWith("CREATE")) throw new Error("permission denied");
             return { rows: [], rowCount: 0 };
