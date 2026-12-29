@@ -7,6 +7,7 @@
 // More than 10 % worse reverts — always, whoever approved the apply; the
 // inverse is the one stored on the proposal, never re-derived.
 
+import { buildVetted } from "./dba-app-code.ts";
 import { OWNS_AUTOVACUUM } from "./dba-observe-postgres-autovacuum.ts";
 import { isRebuildVetted } from "./dba-observe-postgres-unused.ts";
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
@@ -152,6 +153,7 @@ export function judgeRetyped(
 export function applyProposal(query: PostgresQueryFn, proposal: PostgresProposal): Promise<void> {
   return withDbaSpan("db.apply", `apply_${proposal.kind}`, proposal.schema, async () => {
     if (proposal.kind === "tune_autovacuum") await assertNoOwnAutovacuum(query, proposal);
+    if (proposal.kind === "create_index") await assertBuildVetted(query, proposal);
     try {
       await query(proposal.ddl, []);
     } catch (err) {
@@ -172,6 +174,20 @@ export function applyProposal(query: PostgresQueryFn, proposal: PostgresProposal
 async function revacuum(query: PostgresQueryFn, proposal: RetypeColumnProposal) {
   const table = `${quoteIdent(proposal.schema)}.${quoteIdent(proposal.table)}`;
   await query(`VACUUM ${table}`, []).catch(() => {});
+}
+
+// The app may have added a statistics object calling its code since observe;
+// the build would run it (`buildVetted`).
+const BUILD_VETTED_SQL = `SELECT ${buildVetted("$1::pg_catalog.text::pg_catalog.regclass::pg_catalog.oid")} AS ok`;
+
+async function assertBuildVetted(query: PostgresQueryFn, proposal: CreateIndexProposal) {
+  const table = `${quoteIdent(proposal.schema)}.${quoteIdent(proposal.table)}`;
+  const { rows } = await query(BUILD_VETTED_SQL, [table]);
+  if (rows[0]?.["ok"] !== true) {
+    throw new Error(
+      `A statistics object on ${proposal.schema}.${proposal.table} calls code outside pg_catalog and extensions, which building an index would run; not applied.`,
+    );
+  }
 }
 
 // A tune's `RESET` is its exact inverse only while the table has no setting

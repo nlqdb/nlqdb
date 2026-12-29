@@ -45,6 +45,8 @@ const window = (fingerprint: string, p95EstimateMs: number, calls = 10): Fingerp
 const recorder = (fail?: Error) => {
   const ran: string[] = [];
   const query: PostgresQueryFn = async (sql) => {
+    // A build's statistics check (`buildVetted`) passes, unrecorded.
+    if (sql.startsWith("SELECT NOT EXISTS")) return { rows: [{ ok: true }], rowCount: 1 };
     ran.push(sql);
     if (fail && ran.length === 1) throw fail;
     return { rows: [], rowCount: 0 };

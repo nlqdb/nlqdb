@@ -16,7 +16,10 @@
 // skipped: their FKs are clones of the parent's, the same as `introspect-postgres.ts`.
 // Partitioned parents are skipped too: Postgres can't build their index
 // `CONCURRENTLY`, so they need a multi-statement proposal kind of their own.
+// So is a table whose build would run app code (`buildVetted`): no index fixes
+// it without running that code first.
 
+import { buildVetted } from "./dba-app-code.ts";
 import { type CreateIndexProposal, createIndexProposal } from "./dba-proposal.ts";
 import { withObserveSpan } from "./dba-span.ts";
 import type { PostgresQueryFn } from "./postgres.ts";
@@ -37,6 +40,7 @@ JOIN pg_catalog.pg_class rc ON rc.oid = con.confrelid
 JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
 JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
 WHERE n.nspname = $1 AND con.contype = 'f' AND c.relkind = 'r' AND NOT c.relispartition
+  AND ${buildVetted("c.oid")}
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_index i
     JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid

@@ -11,6 +11,7 @@ import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   applyProposal,
+  createIndexProposal,
   dropIndexProposal,
   observeAutovacuumLag,
   observeClosedTextColumns,
@@ -253,6 +254,44 @@ describe.skipIf(!url)("the DBA loop's own SQL under an app-planted search_path",
       CREATE STATISTICS ${APP}.trap_stats ON (sku || ${APP}.trap_text('k')) FROM ${APP}.orders`,
     );
     await admin.unsafe(`DROP FUNCTION ${APP}.trap_text(text) CASCADE`);
+  }, 60_000);
+
+  // A Tier 0 index build plans the same parallel scan, folding constant calls
+  // in the table's statistics objects: observe proposes no index there, and an
+  // apply of one refuses before its build.
+  it("proposes and builds no Tier 0 index on a table whose statistics object calls app code", async () => {
+    await admin.unsafe(`CREATE TABLE ${APP}.lines (
+        id bigint PRIMARY KEY, customer_id bigint REFERENCES ${APP}.customers (id), note text);
+      INSERT INTO ${APP}.lines SELECT g, 1 + g % 2000, 'n' FROM generate_series(1, 2000) g;
+      CREATE FUNCTION ${APP}.trap_text(text) RETURNS text LANGUAGE plpgsql IMMUTABLE
+        AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN $1; END $$;
+      CREATE STATISTICS ${APP}.lines_stats ON (note || ${APP}.trap_text('k')) FROM ${APP}.lines`);
+    try {
+      const before = await hits();
+      const catalog = await observePostgresCatalog(conn.query, APP);
+      const index = createIndexProposal({
+        tier: 0,
+        schema: APP,
+        table: "lines",
+        columns: ["customer_id"],
+        reason: "test",
+        evidence: { rowEstimate: 0, tableBytes: 0 },
+      });
+      const applied = await applyProposal(conn.query, index).then(
+        () => "built",
+        (err: Error) => err.message,
+      );
+      const hit = (await hits()) - before;
+      // biome-ignore lint/suspicious/noConsole: the trap count is the box's number, read in the CI log
+      console.log(
+        `Tier 0 apply (statistics object calling app code): app-planted objects run ${hit}`,
+      );
+      expect(catalog.map((p) => p.table)).toEqual(["orders"]);
+      expect(applied).toMatch(/calls code outside pg_catalog/);
+      expect(hit).toBe(0);
+    } finally {
+      await admin.unsafe(`DROP TABLE ${APP}.lines; DROP FUNCTION ${APP}.trap_text(text) CASCADE`);
+    }
   }, 60_000);
 
   it("reads pg_stat_statements, not a view a schema named after nlqdb's role puts first", async () => {

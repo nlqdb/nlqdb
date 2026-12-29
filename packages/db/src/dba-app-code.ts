@@ -10,7 +10,8 @@
 // constants, and `pg_stat_statements` stores them as `$n`); a rewrite or
 // rebuild by an allowlist (`vettedCodeOnly`), since it runs per row whatever
 // the planner would fold; a drop's revert also by a name check on the text it
-// replays (`rebuildVetted`). Neither sees what only a superuser can plant: an
+// replays (`rebuildVetted`); any index build by its table's statistics objects
+// (`buildVetted`). None sees what only a superuser can plant: an
 // object in `pg_catalog`, an event trigger.
 
 const REL = (catalog: string) => `'pg_catalog.${catalog}'::pg_catalog.regclass::pg_catalog.oid`;
@@ -150,6 +151,17 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
 )${casts})`;
 };
 
+// Any btree build on the table `rel` (Tier 0's and Tier 1's `create_index`, a
+// drop's revert) first plans a parallel scan of it, folding constant calls in
+// its statistics objects' expressions: true when none references app code.
+// That planning skips the table's indexes (`plan_create_index_workers` marks
+// its range entry `inh`), so their expressions don't run.
+export const buildVetted = (rel: string) => `NOT EXISTS (
+  SELECT 1 FROM pg_catalog.pg_statistic_ext s JOIN pg_catalog.pg_depend d
+    ON d.classid = ${REL("pg_statistic_ext")} AND d.objid = s.oid
+  WHERE s.stxrelid = ${rel} AND ${APP_REF("d")}
+)`;
+
 // A drop's revert replays the index's stored definition (`def`, an SQL text
 // expression) bare on the session's path, so a function, operator, operator
 // class or type the app creates after the drop under a name the text holds
@@ -165,16 +177,11 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
 // path, after `::`, `AS ` (`XMLSERIALIZE`) or `RETURNING ` (a JSON
 // constructor), which print no `::` but coerce to it per row.
 // `IS DISTINCT FROM`, `NULLIF` and a simple `CASE` print no `=` but look it
-// up on the path, so their text names `=` too. A btree build also plans a
-// parallel scan of `rel`, folding constant calls in its statistics objects'
-// expressions, which the text never names, so one referencing app code
-// refuses. An object created between this check and the rebuild still binds.
+// up on the path, so their text names `=` too. The build also plans a
+// parallel scan (`buildVetted`). An object created between this check and the
+// rebuild still binds.
 export const rebuildVetted = (def: string, rel: string) => {
-  return `(NOT EXISTS (
-  SELECT 1 FROM pg_catalog.pg_statistic_ext s JOIN pg_catalog.pg_depend d
-    ON d.classid = ${REL("pg_statistic_ext")} AND d.objid = s.oid
-  WHERE s.stxrelid = ${rel} AND ${APP_REF("d")}
-) AND NOT EXISTS (
+  return `(${buildVetted(rel)} AND NOT EXISTS (
   SELECT 1 FROM pg_catalog.pg_attribute va
   WHERE va.attrelid = ${rel} AND va.attnum > 0 AND NOT va.attisdropped
     AND pg_catalog.strpos(${def}, pg_catalog.quote_ident(va.attname)) > 0 AND NOT ${vettedType("va.atttypid")}
