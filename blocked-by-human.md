@@ -81,7 +81,9 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   12-23 → 12-24 ≈ 28 ms; 12-24 → 12-26 ≈ 41 ms; 12-27 16:22 → 12-28 02:47
   ≈ 43 ms (206 calls) — all diffed by hand from cumulative reads; 12-28
   02:47 → 08:45 **71.75 ms** (115 calls, mean 19.43 ms) — CI's first
-  printed window.
+  printed window; 19.4 h to 12-28 22:06 **46.02 ms** (375 calls, mean
+  8.87 ms); 30.0 h to 12-29 08:45 **39.66 ms** (588 calls, mean 7.82 ms;
+  808 index scans, plan uses the index) — the windows the ask waited on.
 
 ## Confirm the playbook starts before the spike call
 
