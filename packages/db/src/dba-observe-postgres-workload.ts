@@ -201,6 +201,25 @@ SELECT c.relname FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm')`;
 
+// A dotted chain of identifiers (`schema.table.column`), read for the part
+// before each name. Only in a statement with no comment, literal or dollar
+// quote, which could fake a qualifier (`-- public.` then a newline); in one
+// holding any, every name reads unqualified, which can only skip more.
+const CHAINS = new RegExp(String.raw`${IDENT}(?:\s*\.\s*${IDENT})*`, "g");
+const UNREADABLE_QUALIFIER = /--|\/\*|'|\$(?!\d)/;
+
+// Each identifier `sql` names, folded, with the folded name it is qualified
+// by (undefined: unqualified, or unreadable).
+function qualifiedNames(sql: string): { id: string; qualifier: string | undefined }[] {
+  const readable = !UNREADABLE_QUALIFIER.test(sql);
+  return [...sql.matchAll(CHAINS)].flatMap(([chain]) =>
+    namedRelations(chain).map((id, i, parts) => ({
+      id,
+      qualifier: readable && i > 0 ? parts[i - 1] : undefined,
+    })),
+  );
+}
+
 const OPERATOR_RUNS = /[+\-*/<>=~!@#%^&|`?]+/g;
 // A comment may stand between a function's name and its `(`; one that follows
 // a name counts as a call.
@@ -209,13 +228,21 @@ const CALLS = new RegExp(String.raw`(${IDENT})\s*(?:\(|/\*|--)`, "g");
 const UNICODE_IDENT = /U&"/i;
 
 // Whether planning `sql` could run app code (`dba-app-code.ts`): it names one
-// of `app`'s names, calls one of its functions, or holds one of its operators
-// within a run of operator characters and names a relation that operator
-// binds on. Comments and literals read as text, so they can only skip more.
+// of `app`'s names, or one of its relations unqualified (the session's path
+// may resolve it to any schema) or qualified to that relation's schema, calls
+// one of its functions, or holds one of its operators within a run of
+// operator characters and names a relation that operator binds on. Comments
+// and literals read as text, so they can only skip more.
 export function namesAppCode(sql: string, app: AppCodeNames): boolean {
   if (UNICODE_IDENT.test(sql)) return true;
-  const named = new Set(namedRelations(sql));
-  if ([...named].some((id) => app.names.has(id))) return true;
+  const names = qualifiedNames(sql);
+  const tainted = ({ id, qualifier }: (typeof names)[number]) => {
+    if (app.names.has(id)) return true;
+    const schemas = app.relations.get(id);
+    return schemas !== undefined && (qualifier === undefined || schemas.has(qualifier));
+  };
+  if (names.some(tainted)) return true;
+  const named = new Set(names.map(({ id }) => id));
   if ([...sql.matchAll(CALLS)].some(([, id = ""]) => app.calls.has(fold(id)))) return true;
   const runs = [...sql.matchAll(OPERATOR_RUNS)].map(([run]) => run);
   return app.operators.some(

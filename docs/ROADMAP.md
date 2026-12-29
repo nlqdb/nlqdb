@@ -12,8 +12,6 @@ are defined in `GLOBAL-043` item 9.
 
 Agent-found defects on kept surfaces. Number: the scorecard row each names.
 
-- [ ] Scope Tier 1's app-code filter to the schema a name resolves in: `APP_CODE_NAMES_SQL` (`dba-app-code.ts`) returns bare `relname`s database-wide and `namesAppCode` matches any identifier, so one schema's `orders` with an app-function index stops Tier 1 planning every other schema's `orders` statement, schema-qualified ones included. That is lost index proposals on schema-per-tenant or `archive.orders`-style databases, and it turned `main`'s CI red when two test files shared a database (#1390). Return `nspname` with each name and skip only a reference that is unqualified or qualified to that schema. Seed two schemas' `orders` in one `.pg` test. Number: Tier 1 window statements wrongly skipped as app code on that seed, 1 → 0 (KPI B).
-
 ## 1b — Real-traffic proof
 
 Postgres spike (market proof, `SPIKE_PG_URL`, `GLOBAL-043` item 10) and the

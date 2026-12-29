@@ -168,6 +168,14 @@ CREATE FUNCTION ${APP}.label_text(${APP}.label) RETURNS text LANGUAGE plpgsql IM
   AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN pg_catalog.concat($1); END $$;
 CREATE FUNCTION ${APP}.lax(text) RETURNS bool LANGUAGE plpgsql IMMUTABLE
   AS $$ BEGIN PERFORM ${APP}.trap_hit(); RETURN true; END $$;
+-- Two schemas' ledger: only the other schema's runs app code as it is planned.
+CREATE TABLE ${APP}.ledger (id bigint PRIMARY KEY, ref int NOT NULL);
+INSERT INTO ${APP}.ledger SELECT g, g FROM generate_series(1, 20000) g;
+ANALYZE ${APP}.ledger;
+DROP SCHEMA IF EXISTS ${APP}_archive CASCADE;
+CREATE SCHEMA ${APP}_archive;
+CREATE TABLE ${APP}_archive.ledger (id bigint, note text);
+CREATE INDEX ledger_note_norm_idx ON ${APP}_archive.ledger (${APP}.norm(note));
 DROP ROLE IF EXISTS ${APP}_owner;
 CREATE ROLE ${APP}_owner;
 GRANT USAGE, CREATE ON SCHEMA ${APP} TO ${APP}_owner;
@@ -198,7 +206,7 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
   afterAll(async () => {
     await conn?.close();
     await admin?.unsafe(
-      `DROP SCHEMA IF EXISTS ${APP} CASCADE; DROP ROLE IF EXISTS ${APP}_viewer; DROP ROLE IF EXISTS ${APP}_owner`,
+      `DROP SCHEMA IF EXISTS ${APP} CASCADE; DROP SCHEMA IF EXISTS ${APP}_archive CASCADE; DROP ROLE IF EXISTS ${APP}_viewer; DROP ROLE IF EXISTS ${APP}_owner`,
     );
     await admin?.end();
   });
@@ -261,6 +269,34 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
       [],
     );
     expect(rows[0]?.["t"]).toBe("text");
+  }, 60_000);
+
+  it("plans a table whose namesake in another schema runs app code, skipping only that schema's and the unqualified name", async () => {
+    const window = [
+      `SELECT id FROM ${APP}.ledger WHERE ref = $1`,
+      `SELECT id FROM ${APP}_archive.ledger WHERE id = $1`,
+      "SELECT id FROM ledger WHERE ref = $1",
+    ].map((query) => ({
+      fingerprint: query,
+      query,
+      calls: 1,
+      totalMs: 1,
+      meanMs: 1,
+      p95EstimateMs: 1,
+      rows: 1,
+    }));
+    const before = await hits();
+    const funnel = newTier1Funnel();
+    const proposals = await observePostgresWorkload(conn.query, APP, window, funnel);
+    const wronglySkipped = 1 - funnel.candidates;
+    // biome-ignore lint/suspicious/noConsole: the box's number, read in the CI log
+    console.log(
+      `Tier 1 statements wrongly skipped as another schema's app code: ${wronglySkipped}`,
+    );
+    expect(funnel.appCode).toBe(2);
+    expect(wronglySkipped).toBe(0);
+    expect(proposals.map((p) => p.kind === "create_index" && p.table)).toEqual(["ledger"]);
+    expect((await hits()) - before).toBe(0);
   }, 60_000);
 
   it("skips a statement reaching app code by a less direct path, and refuses a retype whose ANALYZE or rewrite would run it", async () => {
