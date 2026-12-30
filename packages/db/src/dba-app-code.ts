@@ -246,8 +246,7 @@ const NLQDB_ROLE = "(SELECT u.oid FROM pg_catalog.pg_roles u WHERE u.rolname = C
 // The names a statement must not hold for nlqdb to plan it: each app
 // function called (`call`; by bare name too when its first argument is a row,
 // which `t.f` calls), and each relation (`relation`, with its schema) whose
-// plan would reach app code —
-// through an index or expression statistic (folded as they load), a
+// plan would reach app code — through an index or expression statistic (folded as they load), a
 // partitioned table's key (folded as it loads; for its partitions too with
 // constraint exclusion `on`, which reads their bounds), a default or generated column, or a CHECK where
 // constraint exclusion reads it (a child's, or any with it `on`), calling a

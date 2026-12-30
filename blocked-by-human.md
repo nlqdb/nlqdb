@@ -62,21 +62,21 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
 - **Done so far:** the spike Postgres's one applied index (run 283),
   judged **keep** once by the loop's verify (77.9 h after the apply: p95 est.
   65.214 → 1.698 ms; 33× on 11-19) — [`scorecard.md`](docs/scorecard.md)
-  row 16. The gain has not held: CI now prints the window since its last
-  stored read, and the latest — **12-28 02:47 → 08:45 UTC, 6.0 h, 115 calls
-  — ran mean 19.43 ms, p95 est. 71.75 ms, slower than before the index**
-  (7.706 / 65.214 ms), while the plan still uses the index (132 scans).
-  Cumulative since the apply: 26,428 calls, p95 est. 21.05 ms (3.1×).
+  row 16. The 33× has not held: CI prints the window since its last stored
+  read, and the day-scale one the ask waited on — **12-28 02:47 → 12-29
+  08:45 UTC, 30.0 h, 588 calls — ran mean 7.82 ms, p95 est. 39.66 ms**
+  against 7.706 / 65.214 ms before the index: p95 1.6× better, mean flat;
+  the plan still uses the index (808 scans). Cumulative since the apply:
+  26,901 calls, p95 est. 21.16 ms (3.1×).
   `GLOBAL-043` item 10 makes pass "a measured delta the founder would pay
   for"; only the founder can say that. Default until called: nothing is
   deleted.
-- **Ask:** recommended (c) — latest window slower than before · a day-scale
-  read first · deletion waits a day · call now on cumulative. A pass also
-  unblocks the ROADMAP's spike `/blog` post. Options: (a) **pass** — p95
-  est. 65.2 → 21.0 ms cumulative (3.1×), 71.8 ms latest 6 h; (b) **fail**
-  — evidence kept, nothing deleted; (c) **wait** for the first day-scale
-  window CI prints (a run after 12-28 ~22:47 UTC), then call. Reply in
-  chat; the agent records it in [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
+- **Ask:** recommended (a) — p95 is the gate metric · deletion series starts
+  · day-scale mean flat · fail keeps evidence. A pass also unblocks the
+  ROADMAP's spike `/blog` post. Options: (a) **pass** — p95 est. 65.2 →
+  39.7 ms day-scale (1.6×), 21.2 ms cumulative (3.1×); (b) **fail** —
+  evidence kept, nothing deleted. Reply in chat; the agent records it in
+  [`docs/ROADMAP.md`](docs/ROADMAP.md) §2.
 - **Windows since the apply** (p95 est.; before the index 65.214 ms):
   12-23 → 12-24 ≈ 28 ms; 12-24 → 12-26 ≈ 41 ms; 12-27 16:22 → 12-28 02:47
   ≈ 43 ms (206 calls) — all diffed by hand from cumulative reads; 12-28
