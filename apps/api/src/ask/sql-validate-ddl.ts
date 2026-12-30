@@ -34,6 +34,12 @@
 // (`apps/api/src/db-create/neon-provision.ts`, Worksheet C) executes
 // the SQL after this validator says ok.
 
+import {
+  checkLabels,
+  defaultLabel,
+  type RetypeColumnProposal,
+  retypeColumnProposal,
+} from "@nlqdb/db";
 import type {
   AlterTableCmd,
   AlterTableStmt,
@@ -306,11 +312,16 @@ export function validateCompiledDdl(statements: string[]): DdlValidationResult {
 // `autovacuum_vacuum_scale_factor` to a fraction and its inverse resets that
 // one parameter on the same table — no other storage parameter, no TOAST one,
 // no database-qualified name and no `pg_` schema (Postgres reserves the prefix).
-export function validateProposalDdl(p: {
-  kind: "create_index" | "drop_index" | "tune_autovacuum";
-  ddl: string;
-  inverse: string;
-}): DdlValidationResult {
+// A `retype_column` (kind 3) is a `DO` block libpg_query reads as one opaque
+// string, so it runs only when its DDL and inverse are exactly what
+// `retypeColumnProposal` renders from its own fields, each checked first
+// (`checkRetype`).
+export function validateProposalDdl(
+  p:
+    | { kind: "create_index" | "drop_index" | "tune_autovacuum"; ddl: string; inverse: string }
+    | RetypeColumnProposal,
+): DdlValidationResult {
+  if (p.kind === "retype_column") return checkRetype(p);
   if (p.kind === "tune_autovacuum") {
     const set = checkScaleFactor(p.ddl, "AT_SetRelOptions");
     if (!set.ok) return set;
@@ -330,6 +341,64 @@ export function validateProposalDdl(p: {
   const built = checkIndexBuild(build);
   if (!built.ok) return built;
   return checkIndexDrop(drop, built.schema, built.name);
+}
+
+// The fields a retype's two statements are rendered from, each the shape its
+// observer reads from the catalog: a text type, a CHECK closing the column to
+// exactly the enum's labels (`checkLabels`, which admits only quoted labels in
+// `pg_get_constraintdef`'s own form), a default that is one of them, and no
+// `pg_` schema. Then the statements must be that render, byte for byte.
+function checkRetype(p: RetypeColumnProposal): DdlValidationResult {
+  const refuse = (want: string): DdlValidationResult => ({
+    ok: false,
+    reason: "destructive_verb",
+    statement: p.ddl,
+    details: { want },
+  });
+  if (!p.schema || !p.table || !p.column || p.schema.startsWith("pg_")) {
+    return refuse("a schema outside pg_, a table and a column");
+  }
+  const labels = columnIdents(p.column)
+    .map((ident) => checkLabels(p.check.def, ident))
+    .find((l) => l !== null);
+  // JSON, not a joined string: no label byte can make two lists encode alike.
+  const same = (a: string[], b: string[]) =>
+    JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  if (!labels || !same(labels, p.labels)) {
+    return refuse(`CHECK (${p.column} IN (the enum's labels))`);
+  }
+  const d = p.columnDefault;
+  if (d && (defaultLabel(d.expr) !== d.label || !labels.includes(d.label))) {
+    return refuse("a default that is one of the labels");
+  }
+  let want: RetypeColumnProposal;
+  try {
+    want = retypeColumnProposal(p);
+  } catch {
+    return refuse("a text or varchar column");
+  }
+  if (p.to !== want.to || p.ddl !== want.ddl || p.inverse !== want.inverse) {
+    return refuse("the retype rendered from its fields");
+  }
+  return { ok: true };
+}
+
+// The spellings `pg_get_constraintdef` may use for the column: always the
+// quoted one; bare when `quote_ident` would leave it bare — lower case, and
+// read by the parser as that column, not a keyword (`user` is CURRENT_USER).
+function columnIdents(column: string): string[] {
+  const quoted = `"${column.replaceAll('"', '""')}"`;
+  if (!/^[a-z_][a-z0-9_]*$/.test(column)) return [quoted];
+  const parsed = parseOne(`SELECT ${column}`);
+  const select = parsed.ok
+    ? (parsed.stmt as { SelectStmt?: { targetList?: Node[] } } | undefined)?.SelectStmt
+    : undefined;
+  const target = select?.targetList?.length === 1 ? select.targetList[0] : undefined;
+  const ref = (target as { ResTarget?: { val?: Node } } | undefined)?.ResTarget?.val as
+    | { ColumnRef?: { fields?: { String?: { sval?: string } }[] } }
+    | undefined;
+  const fields = ref?.ColumnRef?.fields;
+  return fields?.length === 1 && fields[0]?.String?.sval === column ? [quoted, column] : [quoted];
 }
 
 const SCALE_FACTOR = "autovacuum_vacuum_scale_factor";

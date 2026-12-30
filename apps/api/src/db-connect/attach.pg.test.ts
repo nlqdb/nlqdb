@@ -436,6 +436,152 @@ describe.skipIf(!url)("autovacuum tunes through the jobs on a synthetic Postgres
   }, 90_000);
 });
 
+// Playbook kind 3 (`GLOBAL-043` item 8) through the jobs, on a database of
+// its own: two tables each store one of four ~28-byte labels their CHECK
+// allows on 200,000 rows, read whole by status. The `dba_observe` job proposes
+// an enum for each (Postgres judging every window statement on it), the verb
+// applies both through the DDL check, and the `dba_verify` job — matching the
+// statements' new queryids to the proposal's by text — keeps `orders` on its
+// smaller table's reads and restores `parcels`' text column on an injected
+// read regression. No caller asks.
+describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", () => {
+  it("dba_observe proposes a retype per closed text column, the verb applies it, dba_verify keeps one and restores the regressed one", async () => {
+    const admin = postgres(url as string, { max: 1, onnotice: () => {} });
+    await admin.unsafe("DROP DATABASE IF EXISTS attach_retype WITH (FORCE)");
+    await admin.unsafe("CREATE DATABASE attach_retype");
+    const target = new URL(url as string);
+    target.pathname = "/attach_retype";
+    const sql = postgres(target.href, { max: 1, onnotice: () => {} });
+    const TABLES = ["orders", "parcels"] as const;
+    const LABELS = [
+      "shipped_to_customer_address",
+      "awaiting_payment_confirmation",
+      "payment_confirmed_and_queued",
+      "cancelled_by_customer_request",
+    ];
+    const list = LABELS.map((l) => `'${l}'`).join(", ");
+    for (const t of TABLES) {
+      await sql.unsafe(
+        `CREATE TABLE ${t} (id bigint PRIMARY KEY, status text NOT NULL DEFAULT '${LABELS[1]}' CHECK (status IN (${list})), amount int NOT NULL DEFAULT 0)`,
+      );
+      await sql.unsafe(
+        `INSERT INTO ${t} (id, status, amount) SELECT g, (ARRAY[${list}])[1 + g % 4], g % 100 FROM generate_series(1, 200000) g`,
+      );
+      await sql.unsafe(`VACUUM ANALYZE ${t}`);
+    }
+    await sql.unsafe("CREATE EXTENSION IF NOT EXISTS pg_stat_statements");
+    const d1 = sqliteD1();
+    const deps = {
+      resolve: async () => ["93.184.216.34"],
+      kek: "test-kek-this-is-a-high-entropy-string-aaaa",
+      d1,
+      randomSuffix: () => "retype1",
+      buildClickhouseQuery: () => async () => ({ rows: [] }),
+      buildPostgresQuery: () =>
+        openByoPostgres(target.href, {
+          driver: (u) => postgres(u, { max: 1, prepare: false, fetch_types: false }) as never,
+        }),
+    };
+    const attached = await connectByoDb(deps, {
+      engine: "postgres",
+      connectionUrl: "postgres://app:secret@db.example.com:5432/app",
+      tenantId: "user_synth",
+    });
+    expect(attached.ok).toBe(true);
+    if (!attached.ok) return;
+
+    // The app's own traffic, on its own connection and path (nlqdb's pins `pg_catalog`).
+    const app = postgres(target.href, { max: 1, prepare: false, fetch_types: false });
+    const read = async (t: string, n: number) => {
+      for (let i = 0; i < n; i++) {
+        await app.unsafe(`SELECT status, count(*) FROM ${t} GROUP BY status`, []);
+      }
+    };
+    const update = async (t: string, n: number) => {
+      for (let i = 0; i < n; i++) {
+        await app.unsafe(`UPDATE ${t} SET status = $1 WHERE id = $2`, [LABELS[i % 4], i * 7 + 1]);
+      }
+    };
+    const column = async () =>
+      (
+        (await sql.unsafe(
+          "SELECT c.relname, pg_catalog.format_type(a.atttypid, a.atttypmod) AS type, pg_catalog.pg_total_relation_size(c.oid)::float8 AS bytes FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid WHERE c.relname = ANY($1) AND a.attname = 'status' ORDER BY c.relname",
+          [[...TABLES]],
+        )) as unknown as { relname: string; type: string; bytes: number }[]
+      ).map((r) => ({ ...r, mb: (r.bytes / 1024 / 1024).toFixed(1) }));
+
+    // Serial scans in both windows: a parallel worker's start-up jitter on a
+    // 2-core runner is the size of the gain.
+    await app.unsafe("SET max_parallel_workers_per_gather = 0", []);
+    try {
+      const t0 = 1_000_000_000;
+      expect(await observeDue(deps, t0)).toEqual([{ dbId: attached.dbId, proposalIds: [] }]);
+      for (const t of TABLES) {
+        await read(t, 40);
+        await update(t, 20);
+      }
+      const [observed] = await observeDue(deps, t0 + OBSERVE_WINDOW_SEC);
+      const ids = observed?.proposalIds ?? [];
+      const retypes = await listProposals(d1, attached.dbId, "user_synth").then((ps) =>
+        ps.filter((p) => ids.includes(p.id) && p.kind === "retype_column"),
+      );
+      expect(retypes.map((p) => `${p.table}.${"column" in p ? p.column : ""}`).sort()).toEqual([
+        "orders.status",
+        "parcels.status",
+      ]);
+      const text = await column();
+      for (const p of retypes) {
+        const r = await decideProposal(deps, {
+          id: p.id,
+          tenantId: "user_synth",
+          decidedBy: "sk_mcp:synth",
+          verb: "apply",
+        });
+        expect(r).toMatchObject({ ok: true, proposal: { status: "applied" } });
+      }
+      const enumed = await column();
+      expect(enumed.map((c) => c.type.startsWith("nlqdb_"))).toEqual([true, true]);
+
+      // The window: the reads rerun alone; `parcels`' with JIT forced — the
+      // injected regression.
+      await read("orders", 40);
+      for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
+        await app.unsafe(`SET ${knob} = 0`, []);
+      }
+      await read("parcels", 40);
+      await app.unsafe("RESET ALL", []);
+      const nowSec = Math.floor(Date.now() / 1000);
+      const verdicts = await verifyDue(deps, nowSec + VERIFY_WINDOW_SEC);
+      const byTable = new Map(
+        retypes.map((p) => [p.table, verdicts.find((v) => v.id === p.id)?.verification]),
+      );
+      const orders = byTable.get("orders");
+      const parcels = byTable.get("parcels");
+      // biome-ignore lint/suspicious/noConsole: the kind-3 reading belongs in the CI log
+      console.log(
+        `Kind 3 through the jobs (synthetic): 2 retypes proposed by dba_observe, applied by the verb; orders ${text[0]?.mb} → ${enumed[0]?.mb} MB; dba_verify kept 1 ${JSON.stringify(orders)} and restored 1 on the injected read regression ${JSON.stringify(parcels)}`,
+      );
+      expect(orders).toMatchObject({ verdict: "keep" });
+      expect(parcels).toMatchObject({ verdict: "revert" });
+      const { results: rows } = await d1
+        .prepare(
+          `SELECT table_name AS t, status FROM dba_changes WHERE id IN (${ids.join(",")}) AND kind = 'retype_column'`,
+        )
+        .all<{ t: string; status: string }>();
+      expect(Object.fromEntries(rows.map((r) => [r.t, r.status]))).toEqual({
+        orders: "applied",
+        parcels: "reverted",
+      });
+      expect((await column()).map((c) => c.type)).toEqual([enumed[0]?.type, "text"]);
+    } finally {
+      await app.end();
+      await sql.end();
+      await admin.unsafe("DROP DATABASE IF EXISTS attach_retype WITH (FORCE)");
+      await admin.end();
+    }
+  }, 90_000);
+});
+
 describe("verifyDue on rows it can't reach", () => {
   it("tries the untried rows before retrying a failed one, so failures never hold the batch", async () => {
     const d1 = sqliteD1();

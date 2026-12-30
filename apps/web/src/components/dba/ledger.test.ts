@@ -42,6 +42,9 @@ describe("describeChange", () => {
     expect(
       describeChange({ kind: "tune_autovacuum", table: "jobs", origin: "attach", ...applied }),
     ).toBe("Tuned autovacuum on jobs — from an attach proposal");
+    expect(
+      describeChange({ kind: "retype_column", table: "orders", origin: "attach", ...applied }),
+    ).toBe("Retyped a column of orders to an enum — from an attach proposal");
   });
 
   it("never reads an attach proposal as a committed change", () => {

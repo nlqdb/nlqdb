@@ -564,6 +564,61 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
       );
       expect(rows).toEqual([]);
 
+      // Not restored: since the apply the owner built on the enum or the
+      // column, set their own default, put app code on the table or gave a
+      // constraint the CHECK's name — the inverse would fail on their object
+      // every hour, or overwrite their default. Once it is gone, the
+      // regression restores the text column again.
+      await applyProposal(conn.query, retype);
+      await conn.query(
+        `CREATE FUNCTION ${SCHEMA}.same_id(bigint) RETURNS bigint IMMUTABLE LANGUAGE sql AS 'SELECT $1'`,
+        [],
+      );
+      const ownerChanges: [string, string][] = [
+        [
+          `CREATE VIEW ${SCHEMA}.open_orders AS SELECT id, status FROM ${ORDERS}`,
+          `DROP VIEW ${SCHEMA}.open_orders`,
+        ],
+        [
+          `CREATE FUNCTION ${SCHEMA}.first_status() RETURNS ${enumType} LANGUAGE sql AS 'SELECT NULL::${enumType}'`,
+          `DROP FUNCTION ${SCHEMA}.first_status()`,
+        ],
+        [`CREATE TABLE ${SCHEMA}.order_log (status ${enumType})`, `DROP TABLE ${SCHEMA}.order_log`],
+        [
+          `CREATE INDEX orders_shipped ON ${ORDERS} (id) WHERE status = 'shipped_to_customer_address'`,
+          `DROP INDEX ${SCHEMA}.orders_shipped`,
+        ],
+        [
+          `ALTER TABLE ${ORDERS} ALTER COLUMN status SET DEFAULT 'payment_confirmed_and_queued'`,
+          `ALTER TABLE ${ORDERS} ALTER COLUMN status SET DEFAULT 'awaiting_payment_confirmation'`,
+        ],
+        [
+          `ALTER TABLE ${ORDERS} ALTER COLUMN status DROP DEFAULT`,
+          `ALTER TABLE ${ORDERS} ALTER COLUMN status SET DEFAULT 'awaiting_payment_confirmation'`,
+        ],
+        [
+          `CREATE INDEX orders_same_id ON ${ORDERS} (${SCHEMA}.same_id(id::bigint))`,
+          `DROP INDEX ${SCHEMA}.orders_same_id`,
+        ],
+        [
+          `ALTER TABLE ${ORDERS} ADD CONSTRAINT ${retype.check.name} CHECK (id > 0)`,
+          `ALTER TABLE ${ORDERS} DROP CONSTRAINT ${retype.check.name}`,
+        ],
+      ];
+      for (const [change, undo] of ownerChanges) {
+        await conn.query(change, []);
+        const held = await verifyApplied(conn.query, retype, regressed);
+        expect({ change, verdict: held.verdict }).toEqual({ change, verdict: "unmeasured" });
+        expect((await column())["type"]).toBe(enumType);
+        await conn.query(undo, []);
+      }
+      await conn.query(`DROP FUNCTION ${SCHEMA}.same_id(bigint)`, []);
+      // A plain index the owner added since is rebuilt by the inverse: still ours.
+      await conn.query(`CREATE INDEX orders_status_plain ON ${ORDERS} (status)`, []);
+      expect((await verifyApplied(conn.query, retype, regressed)).verdict).toBe("revert");
+      expect((await column())["type"]).toBe("text");
+      await conn.query(`DROP INDEX ${SCHEMA}.orders_status_plain`, []);
+
       // Not restored: the owner grew the enum since the apply — with the
       // CHECK gone, a new status lands that way — and the CHECK the inverse
       // restores would reject it.

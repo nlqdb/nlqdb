@@ -44,7 +44,9 @@ export function describeChange(
           ? `Dropped an unused index on ${c.table}`
           : c.kind === "tune_autovacuum"
             ? `Tuned autovacuum on ${c.table}`
-            : `Indexed a key on ${c.table}`;
+            : c.kind === "retype_column"
+              ? `Retyped a column of ${c.table} to an enum`
+              : `Indexed a key on ${c.table}`;
   const from =
     c.origin === "insert" ? "insert()" : c.origin === "ask" ? "a chat write" : "an attach proposal";
   return `${what} — from ${from}`;

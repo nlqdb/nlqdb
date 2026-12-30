@@ -7,7 +7,7 @@
 // More than 10 % worse reverts — always, whoever approved the apply; the
 // inverse is the one stored on the proposal, never re-derived.
 
-import { buildVetted } from "./dba-app-code.ts";
+import { buildVetted, vettedCodeOnly } from "./dba-app-code.ts";
 import { OWNS_AUTOVACUUM } from "./dba-observe-postgres-autovacuum.ts";
 import { isRebuildVetted } from "./dba-observe-postgres-unused.ts";
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
@@ -51,10 +51,6 @@ export type D1Verification =
   | Unmeasured;
 
 export type Verification = PostgresVerification | D1Verification;
-
-// The proposals the Postgres loop applies: the ledger's union and the kinds
-// still proven by direct call before they join it.
-export type PostgresProposal = Proposal | RetypeColumnProposal;
 
 // Pure: the verdict for an applied proposal over the window after its apply.
 export function judgeApplied(
@@ -150,7 +146,7 @@ export function judgeRetyped(
 // isn't this apply's to drop. A failed drop is only rethrown: the index is
 // still there (at worst marked invalid, which a retried drop clears), so
 // building it again would fail on its taken name.
-export function applyProposal(query: PostgresQueryFn, proposal: PostgresProposal): Promise<void> {
+export function applyProposal(query: PostgresQueryFn, proposal: Proposal): Promise<void> {
   return withDbaSpan("db.apply", `apply_${proposal.kind}`, proposal.schema, async () => {
     if (proposal.kind === "tune_autovacuum") await assertNoOwnAutovacuum(query, proposal);
     if (proposal.kind === "create_index") await assertBuildVetted(query, proposal);
@@ -219,35 +215,64 @@ async function isStillTuned(query: PostgresQueryFn, proposal: AutovacuumProposal
   return rows.length > 0;
 }
 
-// After the apply the owner may have retyped the column again, or grown or
+// After the apply the owner may have retyped the column again, grown or
 // renamed nlqdb's enum's values (with the CHECK gone, `ALTER TYPE … ADD VALUE`
-// is how a new status lands). The inverse would then cast their type, or
-// restore a CHECK that rejects their new value.
+// is how a new status lands), changed the column's default, or built on the
+// enum or the column — a view, a function or a column of the enum type, a
+// constraint, trigger or expression index on the column. The inverse would
+// then cast their type, restore a CHECK that rejects their value, overwrite
+// their default, or fail on their object every hour. What may depend on
+// either is what the apply left: the column, the enum's array type, the
+// default nlqdb set, and the plain btree / hash indexes the observer allows.
+// The inverse's own guard (`vettedCodeOnly`) and its `ADD CONSTRAINT` must
+// pass too: app code added to the table since, or a constraint the owner
+// gave the CHECK's name, would fail it every hour, each time after it locked
+// the table.
 const STILL_RETYPED_SQL = `
 SELECT 1 FROM pg_catalog.pg_attribute a
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
 WHERE n.nspname = $1 AND c.relname = $2 AND a.attname = $3
   AND t.typname = $4 AND t.typnamespace = n.oid AND NOT a.attisdropped
-  AND ARRAY(SELECT e.enumlabel::text FROM pg_catalog.pg_enum e
+  AND ARRAY(SELECT e.enumlabel::pg_catalog.text FROM pg_catalog.pg_enum e
             WHERE e.enumtypid = t.oid ORDER BY e.enumsortorder)
-    = ARRAY(SELECT l FROM pg_catalog.json_array_elements_text($5::text::json)
-            WITH ORDINALITY AS j(l, i) ORDER BY i)`;
+    = ARRAY(SELECT l FROM pg_catalog.json_array_elements_text($5::pg_catalog.text::pg_catalog.json)
+            WITH ORDINALITY AS j(l, i) ORDER BY i)
+  AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) IS NOT DISTINCT FROM
+      CASE WHEN $6::pg_catalog.text IS NOT NULL
+        THEN pg_catalog.format('%L::%s', $6::pg_catalog.text, t.oid::pg_catalog.regtype) END
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_depend dep
+    WHERE ((dep.refclassid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid AND dep.refobjid = t.oid)
+        OR (dep.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid
+            AND dep.refobjid = c.oid AND dep.refobjsubid = a.attnum))
+      AND NOT (dep.classid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid
+               AND dep.objid = c.oid AND dep.objsubid = a.attnum)
+      AND NOT (dep.classid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid AND dep.objid = t.typarray)
+      AND NOT (dep.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass::pg_catalog.oid
+               AND dep.objid IS NOT DISTINCT FROM d.oid)
+      AND NOT (dep.classid = 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid AND EXISTS (
+        SELECT 1 FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_catalog.pg_am am ON am.oid = ic.relam
+        WHERE i.indexrelid = dep.objid AND i.indrelid = c.oid
+          AND i.indexprs IS NULL AND i.indpred IS NULL AND am.amname IN ('btree', 'hash'))))
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.conname = $7)
+  AND ${vettedCodeOnly("c.oid", { column: "a.attnum" })}`;
 
 async function isStillRetyped(query: PostgresQueryFn, proposal: RetypeColumnProposal) {
-  const { schema, table, column, to, labels } = proposal;
-  const params = [schema, table, column, to, JSON.stringify(labels)];
+  const { schema, table, column, to, labels, columnDefault, check } = proposal;
+  const label = columnDefault?.label ?? null;
+  const params = [schema, table, column, to, JSON.stringify(labels), label, check.name];
   const { rows } = await query(STILL_RETYPED_SQL, params);
   return rows.length > 0;
 }
 
 // Whether nlqdb's change is still in place, and safe, to undo; a verdict that
 // says why not, if it isn't.
-async function stillOurs(
-  query: PostgresQueryFn,
-  proposal: PostgresProposal,
-): Promise<Unmeasured | null> {
+async function stillOurs(query: PostgresQueryFn, proposal: Proposal): Promise<Unmeasured | null> {
   if (proposal.kind === "tune_autovacuum" && !(await isStillTuned(query, proposal))) {
     return {
       verdict: "unmeasured",
@@ -263,7 +288,7 @@ async function stillOurs(
   if (proposal.kind === "retype_column" && !(await isStillRetyped(query, proposal))) {
     return {
       verdict: "unmeasured",
-      reason: `its table ran slower, but ${proposal.table}.${proposal.column} was retyped, or its enum's values changed, since the apply; not restored, so the owner's type stands`,
+      reason: `its table ran slower, but since the apply ${proposal.table}.${proposal.column} was retyped, its default or its enum's values changed, something new depends on the column or the enum (a view, function, column, constraint, trigger or expression index), the table now holds code the restore's rewrite would run, or a constraint took the CHECK's name; not restored, so the owner's change stands`,
     };
   }
   return null;
@@ -281,7 +306,7 @@ async function stillOurs(
 // own `CONCURRENTLY` build runs: never dropped.
 export function verifyApplied(
   query: PostgresQueryFn,
-  proposal: PostgresProposal,
+  proposal: Proposal,
   after: FingerprintWindow[],
 ): Promise<PostgresVerification> {
   return withDbaSpan("db.verify", `verify_${proposal.kind}`, proposal.schema, async (span) => {

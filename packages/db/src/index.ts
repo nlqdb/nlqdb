@@ -86,7 +86,6 @@ export {
 } from "./dba-apply-d1.ts";
 export type {
   D1Verification,
-  PostgresProposal,
   PostgresVerification,
   Verification,
 } from "./dba-apply-postgres.ts";
@@ -115,6 +114,7 @@ export {
 } from "./dba-observe-postgres-autovacuum.ts";
 export {
   checkLabels,
+  defaultLabel,
   ENUM_JUDGE,
   type EnumJudgement,
   judgeEnumRetype,

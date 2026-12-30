@@ -123,6 +123,12 @@ export type RetypeColumnProposal = {
   from: string;
   to: string;
   labels: string[];
+  // The CHECK the enum replaces, as `pg_get_constraintdef` renders it, and
+  // the column's default as `pg_get_expr` renders it with its label: the
+  // inverse restores both, and the DDL check re-renders both statements from
+  // them (`validateProposalDdl`).
+  check: { name: string; def: string };
+  columnDefault: { expr: string; label: string } | null;
   ddl: string;
   inverse: string;
   reason: string;
@@ -150,7 +156,8 @@ export type D1QueryEvidence = {
 };
 
 // The ledger's union.
-export type Proposal = CreateIndexProposal | DropIndexProposal | AutovacuumProposal;
+export type Proposal =
+  CreateIndexProposal | DropIndexProposal | AutovacuumProposal | RetypeColumnProposal;
 
 // Postgres index names share one namespace per schema and truncate past 63
 // bytes. The name is `nlqdb_` (out of the app's own naming), a readable
@@ -285,25 +292,30 @@ export function autovacuumProposal(
 // them until the table's writes add up — until then every plan on it guesses.
 // No `IF EXISTS` anywhere:
 // a type name taken or a CHECK gone since the observe window fails loud.
-const DO_TAG = "$nlqdb$";
 const LOCK_TIMEOUT = "SET LOCAL lock_timeout = '3s';";
 const TEXT_TYPE = /^(?:text|character varying(?:\(\d+\))?)$/;
-const sqlLiteral = (s: string) => `'${s.replaceAll("'", "''")}'`;
+// A name with a backslash is spelled `E'…'`, as `quote_literal` does: where
+// `standard_conforming_strings` is off a plain literal reads the backslash as
+// an escape, so the guard's `regclass` would name another table, or the name
+// would close the literal and run as SQL.
+const sqlLiteral = (s: string) => {
+  const quoted = `'${s.replaceAll("'", "''").replaceAll("\\", "\\\\")}'`;
+  return s.includes("\\") ? `E${quoted}` : quoted;
+};
+// The first of `$nlqdb$`, `$nlqdb_1$`, … the body doesn't hold, so no name or
+// label closes the quote (a refusal would fail the DB's whole observe), and
+// the same fields render the same block (`validateProposalDdl`).
 const doBlock = (...statements: string[]) => {
   const body = [LOCK_TIMEOUT, ...statements].join("\n");
-  if (body.includes(DO_TAG)) throw new Error(`retype body contains ${DO_TAG}`);
-  return `DO ${DO_TAG} BEGIN\n${body}\nEND ${DO_TAG}`;
+  let tag = "$nlqdb$";
+  for (let n = 1; body.includes(tag); n++) tag = `$nlqdb_${n}$`;
+  return `DO ${tag} BEGIN\n${body}\nEND ${tag}`;
 };
 
 export function retypeColumnProposal(
-  p: Omit<RetypeColumnProposal, "kind" | "tier" | "to" | "ddl" | "inverse"> & {
-    // The CHECK the enum replaces, as `pg_get_constraintdef` renders it.
-    check: { name: string; def: string };
-    // The column's default as `pg_get_expr` renders it, and its label.
-    columnDefault: { expr: string; label: string } | null;
-  },
+  p: Omit<RetypeColumnProposal, "kind" | "tier" | "to" | "ddl" | "inverse">,
 ): RetypeColumnProposal {
-  const { check, columnDefault, ...rest } = p;
+  const { check, columnDefault } = p;
   if (!TEXT_TYPE.test(p.from)) throw new Error(`not a text column: ${p.from}`);
   const name = indexName(p.table, [p.column]);
   const to = `${quoteIdent(p.schema)}.${quoteIdent(name)}`;
@@ -338,7 +350,7 @@ export function retypeColumnProposal(
   return {
     kind: "retype_column",
     tier: 1,
-    ...rest,
+    ...p,
     to: name,
     ddl: doBlock(
       ...guard,

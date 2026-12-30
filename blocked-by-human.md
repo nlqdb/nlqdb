@@ -112,9 +112,9 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
   each on its table's fingerprints and reverts on a read regression (drop:
   rebuilt from its stored definition; tune: `RESET`) — proven on synthetic
   Postgres, runs 355–356 and 361–362.
-- **12-26 (CI):** the tune is no longer proposed — the table fell under
-  the trigger (0 of 16 lag); the drop still is. Until a tune recurs, (a)
-  applies the drop only and (b) has nothing to apply.
+- **12-30 (CI):** both are proposed again — the tune's table is 12.5 %
+  dead (2,385 of 19,064 rows; it fell under the trigger on 12-26 and
+  climbed back), and the drop is unchanged.
 - **Ask:** recommended (a) — two kinds, real-DB proof · KPI B on a real DB ·
   small gains; replica scans unseen · stay read-only. The revert covers a
   missed read. Options: (a) allow both, CI applies and judges them; (b) the

@@ -190,11 +190,13 @@ const APPLYING: Record<DbaChange["kind"], string> = {
   create_index: "Building the index…",
   drop_index: "Dropping the index…",
   tune_autovacuum: "Tuning autovacuum…",
+  retype_column: "Retyping the column…",
 };
 
-// Apply builds or drops the index `CONCURRENTLY`, or sets the table's
-// autovacuum scale factor; verify judges it after its window and runs its undo
-// if a query got slower. A reject keeps the reason given.
+// Apply builds or drops the index `CONCURRENTLY`, sets the table's
+// autovacuum scale factor, or retypes a closed text column to an enum; verify
+// judges it after its window and runs its undo if a query got slower. A
+// reject keeps the reason given.
 function Decide({
   id,
   kind,
