@@ -245,8 +245,8 @@ const NLQDB_ROLE = "(SELECT u.oid FROM pg_catalog.pg_roles u WHERE u.rolname = C
 
 // The names a statement must not hold for nlqdb to plan it: each app
 // function called (`call`; by bare name too when its first argument is a row,
-// which `t.f` calls), and each relation whose plan would reach app code —
-// through an index or expression statistic (folded as they load), a
+// which `t.f` calls), and each relation (`relation`, with its schema) whose
+// plan would reach app code — through an index or expression statistic (folded as they load), a
 // partitioned table's key (folded as it loads; for its partitions too with
 // constraint exclusion `on`, which reads their bounds), a default or generated column, or a CHECK where
 // constraint exclusion reads it (a child's, or any with it `on`), calling a
@@ -310,13 +310,15 @@ WITH RECURSIVE named AS (
     WHERE d.refclassid = ${REL("pg_class")} AND d.refobjid = t.rel
   ) up
 )
-SELECT 'name' AS kind, c.relname::pg_catalog.text AS name, NULL::pg_catalog.text AS rel
+SELECT 'relation' AS kind, c.relname::pg_catalog.text AS name, NULL::pg_catalog.text AS rel,
+    n.nspname::pg_catalog.text AS schema
   FROM reached t JOIN pg_catalog.pg_class c ON c.oid = t.rel
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 UNION SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_type t
     WHERE t.oid = p.proargtypes[0] AND t.typtype = 'c') THEN 'name' ELSE 'call' END,
-    p.proname::pg_catalog.text, NULL FROM pg_catalog.pg_proc p
+    p.proname::pg_catalog.text, NULL, NULL FROM pg_catalog.pg_proc p
   WHERE ${userNamespace("p.pronamespace")} AND ${notExtension(REL("pg_proc"), "p.oid")}
-UNION SELECT 'operator', o.oprname::pg_catalog.text, r.relname::pg_catalog.text
+UNION SELECT 'operator', o.oprname::pg_catalog.text, r.relname::pg_catalog.text, NULL
   FROM pg_catalog.pg_operator o
   LEFT JOIN LATERAL (
     SELECT DISTINCT c.relname FROM pg_catalog.pg_attribute a
@@ -329,25 +331,33 @@ UNION SELECT 'operator', o.oprname::pg_catalog.text, r.relname::pg_catalog.text
     AND (r.relname IS NOT NULL OR EXISTS (SELECT 1 FROM pg_catalog.pg_type p
       WHERE p.oid IN (o.oprleft, o.oprright) AND p.typtype = 'p'))`;
 
-// `names` taint a statement wherever they appear, `calls` only before `(`,
-// `operators` each with a relation one binds on (null: any).
+// `names` taint a statement wherever they appear, `relations` (name → its
+// schemas) where unqualified or qualified to one of those schemas, `calls`
+// only before `(`, `operators` each with a relation one binds on (null: any).
 export type AppCodeNames = {
   names: Set<string>;
+  relations: Map<string, Set<string>>;
   calls: Set<string>;
   operators: { op: string; rel: string | null }[];
 };
 
 export function appCodeNames(rows: Record<string, unknown>[]): AppCodeNames {
   const names = new Set<string>();
+  const relations = new Map<string, Set<string>>();
   const calls = new Set<string>();
   const operators: AppCodeNames["operators"] = [];
   for (const r of rows) {
     const name = r["name"];
     if (typeof name !== "string") continue;
     if (r["kind"] === "name") names.add(name);
+    if (r["kind"] === "relation") {
+      const schema = r["schema"];
+      if (typeof schema !== "string") names.add(name);
+      else relations.set(name, (relations.get(name) ?? new Set()).add(schema));
+    }
     if (r["kind"] === "call") calls.add(name);
     if (r["kind"] === "operator")
       operators.push({ op: name, rel: typeof r["rel"] === "string" ? r["rel"] : null });
   }
-  return { names, calls, operators };
+  return { names, relations, calls, operators };
 }

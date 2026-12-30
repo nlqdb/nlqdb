@@ -290,7 +290,7 @@ jobs:
         env:
           PG_TEST_URL: postgres://postgres:pg@127.0.0.1:5432/postgres
         # One file at a time: the files share one database, and each file's seeded app code is
-        # another file's environment (a ROADMAP § 0 box scopes Tier 1's bare-name check by schema).
+        # another file's environment (Tier 1 still skips an unqualified name tainted in any schema).
         run: bunx vitest run --no-file-parallelism --reporter=verbose test/*.pg.test.ts test/dba-observe-d1.test.ts
 
       # The attach door (POST /v1/attach's orchestrator) on the same Postgres, and on a local D1;

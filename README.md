@@ -197,9 +197,9 @@ One loop — observe → propose → apply → verify → revert — on your Pos
 - ~ Postgres spike — one index proposed, applied and measured (before/after
   p95) on a real-traffic database (the spike DB attaches read-only in CI,
   first proposal in 2.2–3.7 s; its one applied index kept at the 72 h
-  verify, hot-fingerprint p95 est. 65.2 → 2.0 ms at 228 h, 20.2 ms at
-  1,122 h since the apply — the latest two days alone ≈ 41 ms, mean back
-  above the pre-index level; pass/fail is the founder's call)
+  verify, hot-fingerprint p95 est. 65.2 → 2.0 ms at 228 h, 21.2 ms
+  cumulative to 12-29 — the latest 30 h alone 39.7 ms, mean back at the
+  pre-index level; pass/fail is the founder's call)
 - ~ D1 attach on the real rateme12 — the dogfood (attached read-only in
   CI, 12 catalog proposals in ~0.4 s; Tier 1 plans its joins too, and its
   one missing-index proposal of run 359 was gone by 12-26: 0 to apply)

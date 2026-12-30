@@ -517,6 +517,9 @@ describe("namesAppCode", () => {
     { kind: "call", name: "Odd Fn", rel: null },
     { kind: "call", name: "Ëvil", rel: null },
     { kind: "call", name: `f${"ë".repeat(31)}`, rel: null },
+    { kind: "relation", name: "orders", rel: null, schema: "archive" },
+    { kind: "relation", name: "orders", rel: null, schema: "Hot" },
+    { kind: "relation", name: "legacy", rel: null, schema: null },
     { kind: "operator", name: "===", rel: "events" },
     { kind: "operator", name: "@@@", rel: null },
     { kind: "other", name: "x" },
@@ -545,6 +548,26 @@ describe("namesAppCode", () => {
     expect(namesAppCode('SELECT id FROM users WHERE a = U&"\\00cbvil"()', app)).toBe(true);
     // Postgres keeps 63 bytes of a name, whole characters: `f` and 31 two-byte `ë`.
     expect(namesAppCode(`SELECT 1 FROM users WHERE a = app.F${"ë".repeat(40)}()`, app)).toBe(true);
+  });
+
+  it("matches a tainted relation unqualified or qualified to its schema, not another schema's namesake", () => {
+    expect(namesAppCode("SELECT id FROM orders WHERE id = $1", app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM archive.orders WHERE id = $1", app)).toBe(true);
+    expect(namesAppCode('SELECT id FROM "archive" . "orders" WHERE id = $1', app)).toBe(true);
+    expect(namesAppCode('SELECT id FROM "Hot".orders WHERE id = $1', app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM db.ARCHIVE.orders WHERE id = $1", app)).toBe(true);
+    expect(namesAppCode("SELECT orders.id FROM public.orders WHERE id = $1", app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM public.orders WHERE id = $1", app)).toBe(false);
+    expect(namesAppCode('SELECT o.id FROM "public"."orders" o WHERE o.id = $1', app)).toBe(false);
+    expect(namesAppCode("SELECT id FROM hot.orders WHERE id = $1", app)).toBe(false);
+    expect(namesAppCode("SELECT id FROM public.legacy WHERE id = $1", app)).toBe(true);
+  });
+
+  it("reads every name unqualified where a comment, literal or dollar quote could fake a qualifier", () => {
+    expect(namesAppCode("SELECT id FROM -- public.\norders WHERE id = $1", app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM /* x */ public.orders WHERE id = $1", app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM public.orders WHERE a = 'x'", app)).toBe(true);
+    expect(namesAppCode("SELECT id FROM public.orders WHERE a = $x$y$x$", app)).toBe(true);
   });
 
   it("matches an app operator only where it can bind: on a relation with its type, or anywhere when polymorphic", () => {
