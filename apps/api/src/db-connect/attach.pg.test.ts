@@ -22,6 +22,8 @@ import { sqliteD1 } from "./test-sqlite-d1.ts";
 // test-time setup borrows the owner's copy, `@nlqdb/db`'s `postgres`.
 type Sql = {
   unsafe: (q: string, params?: unknown[]) => Promise<unknown>;
+  // A parameter sent with its type's oid, as a typed driver (JDBC) sends it.
+  typed: (value: unknown, oid: number) => unknown;
   end: () => Promise<void>;
 };
 const postgres = createRequire(new URL("../../../../packages/db/package.json", import.meta.url))(
@@ -233,7 +235,7 @@ describe.skipIf(!url)("the attach door on the seeded synthetic Postgres", () => 
     const [title, email, ...drops] = tier1Ids.map((id) => byId.get(id));
     expect(title).toMatchObject({ verdict: "revert" });
     expect(email).toMatchObject({ verdict: "keep" });
-    if (email && "fingerprint" in email) expect(email.afterP95Ms).toBeLessThan(email.beforeP95Ms);
+    if (email && "afterP95Ms" in email) expect(email.afterP95Ms).toBeLessThan(email.beforeP95Ms);
     expect(drops.map((v) => v?.verdict)).toEqual(["revert", "revert", "keep"]);
     // biome-ignore lint/suspicious/noConsole: the verify reading belongs in the CI log
     console.log(
@@ -442,17 +444,19 @@ describe.skipIf(!url)("autovacuum tunes through the jobs on a synthetic Postgres
 // an enum for each (Postgres judging every window statement on it), the verb
 // applies both through the DDL check, and the `dba_verify` job — matching the
 // statements' new queryids to the proposal's by text — keeps `orders` on its
-// smaller table's reads and restores `parcels`' text column on an injected
-// read regression. No caller asks.
+// smaller table's reads, restores `parcels`' text column on an injected
+// read regression, and restores `tickets`' when its app — a client that sends
+// strings typed varchar, as JDBC does — has every by-status read fail on the
+// enum, which leaves no `pg_stat_statements` row to time. No caller asks.
 describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", () => {
-  it("dba_observe proposes a retype per closed text column, the verb applies it, dba_verify keeps one and restores the regressed one", async () => {
+  it("dba_observe proposes a retype per closed text column, the verb applies it, dba_verify keeps one and restores the regressed one and the failing one", async () => {
     const admin = postgres(url as string, { max: 1, onnotice: () => {} });
     await admin.unsafe("DROP DATABASE IF EXISTS attach_retype WITH (FORCE)");
     await admin.unsafe("CREATE DATABASE attach_retype");
     const target = new URL(url as string);
     target.pathname = "/attach_retype";
     const sql = postgres(target.href, { max: 1, onnotice: () => {} });
-    const TABLES = ["orders", "parcels"] as const;
+    const TABLES = ["orders", "parcels", "tickets"] as const;
     const LABELS = [
       "shipped_to_customer_address",
       "awaiting_payment_confirmation",
@@ -502,6 +506,18 @@ describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", (
         await app.unsafe(`UPDATE ${t} SET status = $1 WHERE id = $2`, [LABELS[i % 4], i * 7 + 1]);
       }
     };
+    // `tickets`' app sends its status typed varchar (oid 1043): fine on text,
+    // no `enum = varchar` operator after the retype.
+    const BY_STATUS = "SELECT count(*) FROM tickets WHERE status = $1";
+    const byStatus = async (n: number) => {
+      let failed = 0;
+      for (let i = 0; i < n; i++) {
+        await app
+          .unsafe(BY_STATUS, [app.typed(LABELS[i % 4] as string, 1043)])
+          .catch(() => failed++);
+      }
+      return failed;
+    };
     const column = async () =>
       (
         (await sql.unsafe(
@@ -516,10 +532,14 @@ describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", (
     try {
       const t0 = 1_000_000_000;
       expect(await observeDue(deps, t0)).toEqual([{ dbId: attached.dbId, proposalIds: [] }]);
+      // 15 updates: too few to be expected in the window after
+      // (`MIN_EXPECTED_CALLS`), so it leaves them out — a sub-0.1 ms write's
+      // p95 is noise.
       for (const t of TABLES) {
         await read(t, 40);
-        await update(t, 20);
+        await update(t, 15);
       }
+      expect(await byStatus(40)).toBe(0);
       const [observed] = await observeDue(deps, t0 + OBSERVE_WINDOW_SEC);
       const ids = observed?.proposalIds ?? [];
       const retypes = await listProposals(d1, attached.dbId, "user_synth").then((ps) =>
@@ -528,6 +548,7 @@ describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", (
       expect(retypes.map((p) => `${p.table}.${"column" in p ? p.column : ""}`).sort()).toEqual([
         "orders.status",
         "parcels.status",
+        "tickets.status",
       ]);
       const text = await column();
       for (const p of retypes) {
@@ -540,11 +561,13 @@ describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", (
         expect(r).toMatchObject({ ok: true, proposal: { status: "applied" } });
       }
       const enumed = await column();
-      expect(enumed.map((c) => c.type.startsWith("nlqdb_"))).toEqual([true, true]);
+      expect(enumed.map((c) => c.type.startsWith("nlqdb_"))).toEqual([true, true, true]);
 
-      // The window: the reads rerun alone; `parcels`' with JIT forced — the
-      // injected regression.
+      // The window: the reads rerun; `parcels`' with JIT forced — the injected
+      // regression — and every one of `tickets`' by-status reads fails.
       await read("orders", 40);
+      await read("tickets", 40);
+      expect(await byStatus(40)).toBe(40);
       for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
         await app.unsafe(`SET ${knob} = 0`, []);
       }
@@ -557,12 +580,14 @@ describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", (
       );
       const orders = byTable.get("orders");
       const parcels = byTable.get("parcels");
+      const tickets = byTable.get("tickets");
       // biome-ignore lint/suspicious/noConsole: the kind-3 reading belongs in the CI log
       console.log(
-        `Kind 3 through the jobs (synthetic): 2 retypes proposed by dba_observe, applied by the verb; orders ${text[0]?.mb} → ${enumed[0]?.mb} MB; dba_verify kept 1 ${JSON.stringify(orders)} and restored 1 on the injected read regression ${JSON.stringify(parcels)}`,
+        `Kind 3 through the jobs (synthetic): 3 retypes proposed by dba_observe, applied by the verb; orders ${text[0]?.mb} → ${enumed[0]?.mb} MB; dba_verify kept 1 ${JSON.stringify(orders)}, restored 1 on the injected read regression ${JSON.stringify(parcels)} and 1 whose varchar-typed reads all failed ${JSON.stringify(tickets)}`,
       );
       expect(orders).toMatchObject({ verdict: "keep" });
       expect(parcels).toMatchObject({ verdict: "revert" });
+      expect(tickets).toMatchObject({ verdict: "revert", afterCalls: 0 });
       const { results: rows } = await d1
         .prepare(
           `SELECT table_name AS t, status FROM dba_changes WHERE id IN (${ids.join(",")}) AND kind = 'retype_column'`,
@@ -571,8 +596,11 @@ describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", (
       expect(Object.fromEntries(rows.map((r) => [r.t, r.status]))).toEqual({
         orders: "applied",
         parcels: "reverted",
+        tickets: "reverted",
       });
-      expect((await column()).map((c) => c.type)).toEqual([enumed[0]?.type, "text"]);
+      expect((await column()).map((c) => c.type)).toEqual([enumed[0]?.type, "text", "text"]);
+      // Restored, the app's reads run again.
+      expect(await byStatus(4)).toBe(0);
     } finally {
       await app.end();
       await sql.end();

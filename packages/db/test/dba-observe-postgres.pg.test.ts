@@ -507,7 +507,9 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
     await conn.query("SET max_parallel_workers_per_gather = 0", []);
     try {
       await conn.query("SELECT public.pg_stat_statements_reset()", []);
-      const before = await window(() => runWindow(40, 20, 20));
+      // 15 writes: too few to be expected in a window after (`MIN_EXPECTED_CALLS`),
+      // so the windows below leave them out — a sub-0.1 ms write's p95 is noise.
+      const before = await window(() => runWindow(40, 20, 15));
       const proposals = await observeClosedTextColumns(conn.query, SCHEMA, before);
       expect(proposals.map((p) => `${p.table}.${p.column}`)).toEqual(["orders.status"]);
       const [retype] = proposals;
@@ -515,7 +517,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
       // In collation order, so ORDER BY status returns what it did as text.
       expect(retype.labels).toEqual([...LABELS].sort());
       expect(retype.evidence.reads.map((r) => r.calls)).toEqual([40, 20]);
-      expect(retype.evidence.writes.map((w) => w.calls)).toEqual([20]);
+      expect(retype.evidence.writes.map((w) => w.calls)).toEqual([15]);
       const text = await column();
 
       // Kept: retyped, the same reads rerun.
@@ -549,7 +551,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
       for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
         await conn.query(`SET ${knob} = 0`, []);
       }
-      const regressed = await window(() => runWindow(0, 20, 0));
+      const regressed = await window(() => runWindow(40, 20, 0));
       await conn.query("RESET ALL", []);
       await conn.query("SET max_parallel_workers_per_gather = 0", []);
       const r = await verifyApplied(conn.query, retype, regressed);

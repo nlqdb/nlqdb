@@ -229,6 +229,9 @@ export type DbaChange = {
   status: "proposed" | "applied" | "rejected" | "reverted";
   verification?:
     | { verdict: "keep" | "revert"; fingerprint: string; beforeP95Ms: number; afterP95Ms: number }
+    // A retyped column restored because one of its statements stopped running:
+    // its calls fail on the enum (a value outside the set, a varchar parameter).
+    | { verdict: "revert"; fingerprint: string; expectedCalls: number; afterCalls: number }
     | {
         verdict: "keep" | "revert";
         query: string;

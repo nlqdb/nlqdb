@@ -223,10 +223,13 @@ type DbaChange struct {
 // applied proposal. A Postgres verdict carries the p95 pair, a D1 one (no
 // percentile) the mean-time and rows-read pairs; none when "unmeasured".
 type Verification struct {
-	Verdict        string   `json:"verdict"`
-	Fingerprint    string   `json:"fingerprint,omitempty"`
-	BeforeP95Ms    *float64 `json:"beforeP95Ms,omitempty"`
-	AfterP95Ms     *float64 `json:"afterP95Ms,omitempty"`
+	Verdict     string   `json:"verdict"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
+	BeforeP95Ms *float64 `json:"beforeP95Ms,omitempty"`
+	AfterP95Ms  *float64 `json:"afterP95Ms,omitempty"`
+	// A retype restored because a statement stopped running (its calls fail).
+	ExpectedCalls  *float64 `json:"expectedCalls,omitempty"`
+	AfterCalls     *float64 `json:"afterCalls,omitempty"`
 	Query          string   `json:"query,omitempty"`
 	BeforeMeanMs   *float64 `json:"beforeMeanMs,omitempty"`
 	AfterMeanMs    *float64 `json:"afterMeanMs,omitempty"`
