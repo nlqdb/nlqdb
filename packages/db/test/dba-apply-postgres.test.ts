@@ -405,6 +405,14 @@ describe("retypeColumnProposal", () => {
       }),
     ).toThrow(/\$nlqdb\$/);
   });
+
+  it("spells a name holding a backslash E'…', so it reads alike whatever standard_conforming_strings is", () => {
+    const p = { ...retype([]), table: "o\\'rders" };
+    const { ddl } = retypeColumnProposal(p);
+    expect(ddl).toContain(`E'"app"."o\\\\''rders"'::pg_catalog.regclass`);
+    expect(ddl).toContain("RAISE EXCEPTION USING MESSAGE = E'app.o\\\\''rders holds");
+    expect(ddl).toContain(`a.attname = 'status'`);
+  });
 });
 
 describe("judgeRetyped", () => {

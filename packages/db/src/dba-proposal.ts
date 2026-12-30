@@ -295,7 +295,14 @@ export function autovacuumProposal(
 const DO_TAG = "$nlqdb$";
 const LOCK_TIMEOUT = "SET LOCAL lock_timeout = '3s';";
 const TEXT_TYPE = /^(?:text|character varying(?:\(\d+\))?)$/;
-const sqlLiteral = (s: string) => `'${s.replaceAll("'", "''")}'`;
+// A name with a backslash is spelled `E'…'`, as `quote_literal` does: where
+// `standard_conforming_strings` is off a plain literal reads the backslash as
+// an escape, so the guard's `regclass` would name another table, or the name
+// would close the literal and run as SQL.
+const sqlLiteral = (s: string) => {
+  const quoted = `'${s.replaceAll("'", "''").replaceAll("\\", "\\\\")}'`;
+  return s.includes("\\") ? `E${quoted}` : quoted;
+};
 const doBlock = (...statements: string[]) => {
   const body = [LOCK_TIMEOUT, ...statements].join("\n");
   if (body.includes(DO_TAG)) throw new Error(`retype body contains ${DO_TAG}`);

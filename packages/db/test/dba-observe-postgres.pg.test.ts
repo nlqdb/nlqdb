@@ -565,10 +565,15 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
       expect(rows).toEqual([]);
 
       // Not restored: since the apply the owner built on the enum or the
-      // column, or set their own default — the inverse would fail on their
-      // object every hour, or overwrite their default. Once it is gone, the
+      // column, set their own default, put app code on the table or gave a
+      // constraint the CHECK's name — the inverse would fail on their object
+      // every hour, or overwrite their default. Once it is gone, the
       // regression restores the text column again.
       await applyProposal(conn.query, retype);
+      await conn.query(
+        `CREATE FUNCTION ${SCHEMA}.same_id(bigint) RETURNS bigint IMMUTABLE LANGUAGE sql AS 'SELECT $1'`,
+        [],
+      );
       const ownerChanges: [string, string][] = [
         [
           `CREATE VIEW ${SCHEMA}.open_orders AS SELECT id, status FROM ${ORDERS}`,
@@ -591,6 +596,14 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
           `ALTER TABLE ${ORDERS} ALTER COLUMN status DROP DEFAULT`,
           `ALTER TABLE ${ORDERS} ALTER COLUMN status SET DEFAULT 'awaiting_payment_confirmation'`,
         ],
+        [
+          `CREATE INDEX orders_same_id ON ${ORDERS} (${SCHEMA}.same_id(id::bigint))`,
+          `DROP INDEX ${SCHEMA}.orders_same_id`,
+        ],
+        [
+          `ALTER TABLE ${ORDERS} ADD CONSTRAINT ${retype.check.name} CHECK (id > 0)`,
+          `ALTER TABLE ${ORDERS} DROP CONSTRAINT ${retype.check.name}`,
+        ],
       ];
       for (const [change, undo] of ownerChanges) {
         await conn.query(change, []);
@@ -599,6 +612,7 @@ describe.skipIf(!url)("the Postgres observers on the seeded synthetic DB", () =>
         expect((await column())["type"]).toBe(enumType);
         await conn.query(undo, []);
       }
+      await conn.query(`DROP FUNCTION ${SCHEMA}.same_id(bigint)`, []);
       // A plain index the owner added since is rebuilt by the inverse: still ours.
       await conn.query(`CREATE INDEX orders_status_plain ON ${ORDERS} (status)`, []);
       expect((await verifyApplied(conn.query, retype, regressed)).verdict).toBe("revert");

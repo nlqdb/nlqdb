@@ -7,7 +7,7 @@
 // More than 10 % worse reverts — always, whoever approved the apply; the
 // inverse is the one stored on the proposal, never re-derived.
 
-import { buildVetted } from "./dba-app-code.ts";
+import { buildVetted, vettedCodeOnly } from "./dba-app-code.ts";
 import { OWNS_AUTOVACUUM } from "./dba-observe-postgres-autovacuum.ts";
 import { isRebuildVetted } from "./dba-observe-postgres-unused.ts";
 import type { FingerprintWindow } from "./dba-observe-postgres-workload.ts";
@@ -224,6 +224,10 @@ async function isStillTuned(query: PostgresQueryFn, proposal: AutovacuumProposal
 // their default, or fail on their object every hour. What may depend on
 // either is what the apply left: the column, the enum's array type, the
 // default nlqdb set, and the plain btree / hash indexes the observer allows.
+// The inverse's own guard (`vettedCodeOnly`) and its `ADD CONSTRAINT` must
+// pass too: app code added to the table since, or a constraint the owner
+// gave the CHECK's name, would fail it every hour, each time after it locked
+// the table.
 const STILL_RETYPED_SQL = `
 SELECT 1 FROM pg_catalog.pg_attribute a
 JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
@@ -254,11 +258,14 @@ WHERE n.nspname = $1 AND c.relname = $2 AND a.attname = $3
         JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
         JOIN pg_catalog.pg_am am ON am.oid = ic.relam
         WHERE i.indexrelid = dep.objid AND i.indrelid = c.oid
-          AND i.indexprs IS NULL AND i.indpred IS NULL AND am.amname IN ('btree', 'hash'))))`;
+          AND i.indexprs IS NULL AND i.indpred IS NULL AND am.amname IN ('btree', 'hash'))))
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k WHERE k.conrelid = c.oid AND k.conname = $7)
+  AND ${vettedCodeOnly("c.oid", { column: "a.attnum" })}`;
 
 async function isStillRetyped(query: PostgresQueryFn, proposal: RetypeColumnProposal) {
-  const { schema, table, column, to, labels, columnDefault } = proposal;
-  const params = [schema, table, column, to, JSON.stringify(labels), columnDefault?.label ?? null];
+  const { schema, table, column, to, labels, columnDefault, check } = proposal;
+  const label = columnDefault?.label ?? null;
+  const params = [schema, table, column, to, JSON.stringify(labels), label, check.name];
   const { rows } = await query(STILL_RETYPED_SQL, params);
   return rows.length > 0;
 }
@@ -281,7 +288,7 @@ async function stillOurs(query: PostgresQueryFn, proposal: Proposal): Promise<Un
   if (proposal.kind === "retype_column" && !(await isStillRetyped(query, proposal))) {
     return {
       verdict: "unmeasured",
-      reason: `its table ran slower, but since the apply ${proposal.table}.${proposal.column} was retyped, its default or its enum's values changed, or something new depends on the column or the enum (a view, function, column, constraint, trigger or expression index); not restored, so the owner's change stands`,
+      reason: `its table ran slower, but since the apply ${proposal.table}.${proposal.column} was retyped, its default or its enum's values changed, something new depends on the column or the enum (a view, function, column, constraint, trigger or expression index), the table now holds code the restore's rewrite would run, or a constraint took the CHECK's name; not restored, so the owner's change stands`,
     };
   }
   return null;
