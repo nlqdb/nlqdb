@@ -121,6 +121,13 @@ const LABELS = new RegExp(`^${LABEL}(?:, ${LABEL})*$`);
 const ONE_LABEL = new RegExp(LABEL, "g");
 const DEFAULT = new RegExp(`^${LABEL}$`);
 
+// The label of a column default `pg_get_expr` renders as one string
+// constant, or null for any other default.
+export function defaultLabel(expr: string): string | null {
+  const m = DEFAULT.exec(expr);
+  return m ? (m[1] ?? "").replaceAll("''", "'") : null;
+}
+
 // The labels of a CHECK closing `ident` to a set, or null for any other CHECK.
 export function checkLabels(def: string, ident: string): string[] | null {
   const m = TEXT_CHECK.exec(def) ?? VARCHAR_CHECK.exec(def);
@@ -383,8 +390,8 @@ export function observeClosedTextColumns(
       const parsed = checkLabels(String(r["check_def"]), String(r["column_ident"]));
       if (!parsed) continue;
       const expr = r["default_expr"] == null ? null : String(r["default_expr"]);
-      const label = expr === null ? null : (DEFAULT.exec(expr)?.[1] ?? "").replaceAll("''", "'");
-      if (expr !== null && !parsed.includes(label ?? "")) continue;
+      const label = expr === null ? null : defaultLabel(expr);
+      if (expr !== null && (label === null || !parsed.includes(label))) continue;
       const fingerprints = tableFingerprints(window, table);
       if (fingerprints.reads.length === 0) continue;
       const sorted = await query(COLLATED_SQL, [JSON.stringify(parsed)]);
@@ -404,7 +411,7 @@ export function observeClosedTextColumns(
           from: String(r["column_type"]),
           labels,
           check: { name: String(r["check_name"]), def: String(r["check_def"]) },
-          columnDefault: expr === null ? null : { expr, label: label ?? "" },
+          columnDefault: expr === null || label === null ? null : { expr, label },
           reason: `${table}.${column} holds one of the ${labels.length} values its CHECK allows, ${avgWidth} bytes a row as text; an enum of the same values stores 4, so ${table} (${kB(tableBytes)} kB) sheds about ${kB(Math.max(0, avgWidth - 4) * rowEstimate)} kB and its reads scan less. The retype rewrites ${table} under a lock that holds its other queries for its duration. After it, a value outside the set fails instead of matching nothing, and so does every comparison from a client that sends its strings typed as varchar (JDBC's default); verify can't see a failed query.`,
           evidence: { rowEstimate, tableBytes, avgWidth, reads, writes },
         }),

@@ -123,6 +123,12 @@ export type RetypeColumnProposal = {
   from: string;
   to: string;
   labels: string[];
+  // The CHECK the enum replaces, as `pg_get_constraintdef` renders it, and
+  // the column's default as `pg_get_expr` renders it with its label: the
+  // inverse restores both, and the DDL check re-renders both statements from
+  // them (`validateProposalDdl`).
+  check: { name: string; def: string };
+  columnDefault: { expr: string; label: string } | null;
   ddl: string;
   inverse: string;
   reason: string;
@@ -150,7 +156,8 @@ export type D1QueryEvidence = {
 };
 
 // The ledger's union.
-export type Proposal = CreateIndexProposal | DropIndexProposal | AutovacuumProposal;
+export type Proposal =
+  CreateIndexProposal | DropIndexProposal | AutovacuumProposal | RetypeColumnProposal;
 
 // Postgres index names share one namespace per schema and truncate past 63
 // bytes. The name is `nlqdb_` (out of the app's own naming), a readable
@@ -296,14 +303,9 @@ const doBlock = (...statements: string[]) => {
 };
 
 export function retypeColumnProposal(
-  p: Omit<RetypeColumnProposal, "kind" | "tier" | "to" | "ddl" | "inverse"> & {
-    // The CHECK the enum replaces, as `pg_get_constraintdef` renders it.
-    check: { name: string; def: string };
-    // The column's default as `pg_get_expr` renders it, and its label.
-    columnDefault: { expr: string; label: string } | null;
-  },
+  p: Omit<RetypeColumnProposal, "kind" | "tier" | "to" | "ddl" | "inverse">,
 ): RetypeColumnProposal {
-  const { check, columnDefault, ...rest } = p;
+  const { check, columnDefault } = p;
   if (!TEXT_TYPE.test(p.from)) throw new Error(`not a text column: ${p.from}`);
   const name = indexName(p.table, [p.column]);
   const to = `${quoteIdent(p.schema)}.${quoteIdent(name)}`;
@@ -338,7 +340,7 @@ export function retypeColumnProposal(
   return {
     kind: "retype_column",
     tier: 1,
-    ...rest,
+    ...p,
     to: name,
     ddl: doBlock(
       ...guard,

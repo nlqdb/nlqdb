@@ -17,7 +17,8 @@
 //
 // A Postgres apply also keeps the cumulative counters of the fingerprints its
 // verify judges (`verify_from`, by fingerprint: a `create_index`'s one, a
-// `drop_index`'s or `tune_autovacuum`'s table reads and writes); `verifyDue`
+// `drop_index`'s, `tune_autovacuum`'s or `retype_column`'s table reads and
+// writes — a retype's matched again by text, `judgeRetyped`); `verifyDue`
 // (the `dba_verify` job) diffs them against a fresh read once the window has
 // passed — the p95 re-read and auto-revert, `verifyApplied`.
 

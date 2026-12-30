@@ -8,6 +8,7 @@
 // case is the integration smoke test that ensures the two halves
 // agree. Everything else is pure validator coverage.
 
+import { type RetypeColumnProposal, retypeColumnProposal } from "@nlqdb/db";
 import type { SchemaPlan } from "@nlqdb/db/types";
 import { describe, expect, it } from "vitest";
 import { compileDdl } from "../db-create/compile-ddl.ts";
@@ -371,5 +372,86 @@ describe("validateProposalDdl on a tune_autovacuum (GLOBAL-043 item 8, kind 2)",
     ["a second statement", { inverse: `${ok.inverse}; DROP TABLE "public"."jobs"` }],
   ])("rejects %s", (_, change) => {
     expect(validateProposalDdl({ ...ok, ...change })).toMatchObject({ ok: false });
+  });
+});
+
+describe("validateProposalDdl on a retype_column (GLOBAL-043 item 8, kind 3)", () => {
+  const fields = {
+    schema: "public",
+    table: "orders",
+    column: "status",
+    from: "text",
+    labels: ["done", "it's", "open"],
+    check: {
+      name: "orders_status_check",
+      def: "CHECK ((status = ANY (ARRAY['open'::text, 'done'::text, 'it''s'::text])))",
+    },
+    columnDefault: { expr: "'open'::text", label: "open" },
+    reason: "test",
+    evidence: { rowEstimate: 1, tableBytes: 1, avgWidth: 12, reads: [], writes: [] },
+  };
+  const ok = retypeColumnProposal(fields);
+  // A field changed with the statements re-rendered from it, as a forged row would carry.
+  const rendered = (change: Partial<RetypeColumnProposal>): RetypeColumnProposal =>
+    retypeColumnProposal({ ...fields, ...change });
+
+  it("accepts the retype rendered from its fields, a varchar column's and a quoted keyword column's", () => {
+    expect(validateProposalDdl(ok)).toEqual({ ok: true });
+    expect(validateProposalDdl(rendered({ columnDefault: null }))).toEqual({ ok: true });
+    const varchar = rendered({
+      from: "character varying(32)",
+      check: {
+        name: "orders_status_check",
+        def: "CHECK (((status)::text = ANY ((ARRAY['open'::character varying, 'done'::character varying, 'it''s'::character varying])::text[])))",
+      },
+      columnDefault: { expr: "'open'::character varying", label: "open" },
+    });
+    expect(validateProposalDdl(varchar)).toEqual({ ok: true });
+    const keyword = rendered({
+      column: "user",
+      check: { name: "c", def: fields.check.def.replace("(status", '("user"') },
+    });
+    expect(validateProposalDdl(keyword)).toEqual({ ok: true });
+  });
+
+  it.each([
+    ["a DDL edited after the render", { ...ok, ddl: ok.ddl.replace("ANALYZE", "DROP TABLE") }],
+    ["an inverse edited after the render", { ...ok, inverse: `${ok.inverse}; DROP TABLE x` }],
+    ["another enum name", { ...ok, to: "app_status" }],
+    ["a label the CHECK doesn't hold", rendered({ labels: ["done", "it's", "lost"] })],
+    ["a label short of the CHECK's", rendered({ labels: ["done", "open"] })],
+    ["a label twice", rendered({ labels: ["done", "done", "open"] })],
+    [
+      "a CHECK with SQL past its labels",
+      rendered({
+        check: {
+          name: "c",
+          def: fields.check.def.replace("'open'::text", "'open'::text, pg_sleep(1)"),
+        },
+      }),
+    ],
+    [
+      "a CHECK on another column",
+      rendered({ check: { name: "c", def: fields.check.def.replace("(status", "(amount") } }),
+    ],
+    [
+      "a CHECK naming a keyword bare",
+      rendered({
+        column: "user",
+        check: { name: "c", def: fields.check.def.replace("(status", "(user") },
+      }),
+    ],
+    [
+      "a default outside the set",
+      rendered({ columnDefault: { expr: "'lost'::text", label: "lost" } }),
+    ],
+    [
+      "a default expression that isn't its label",
+      rendered({ columnDefault: { expr: "now()::text", label: "open" } }),
+    ],
+    ["a non-text column", { ...ok, from: "integer" }],
+    ["a catalog schema", rendered({ schema: "pg_catalog" })],
+  ])("rejects %s", (_, p) => {
+    expect(validateProposalDdl(p as RetypeColumnProposal)).toMatchObject({ ok: false });
   });
 });

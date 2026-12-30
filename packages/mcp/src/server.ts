@@ -215,7 +215,7 @@ export function createServer(opts: ServerOptions): McpServer {
     {
       title: "List the DBA's proposals on an attached database",
       description:
-        "List what nlqdb's DBA proposes for an attached Postgres or D1 — each an index to build, an unused one to drop or a table whose autovacuum falls behind, with the statement that undoes it and the reason — plus the ones already decided, with verify's measured before/after once the window has passed (Postgres: p95; D1: mean time and rows read per run, and for a drop rows written). Pass the dbId nlqdb_connect_database returned.",
+        "List what nlqdb's DBA proposes for an attached Postgres or D1 — each an index to build, an unused one to drop, a table whose autovacuum falls behind or a text column its CHECK closes to a set, as an enum, with the statement that undoes it and the reason — plus the ones already decided, with verify's measured before/after once the window has passed (Postgres: p95; D1: mean time and rows read per run, and for a drop rows written). Pass the dbId nlqdb_connect_database returned.",
       inputSchema: listProposalsInputShape,
       annotations: { readOnlyHint: true },
     },
@@ -231,10 +231,10 @@ export function createServer(opts: ServerOptions): McpServer {
     {
       title: "Apply one of the DBA's proposals",
       description:
-        "Apply a proposal on the attached database: its DDL runs (Postgres: an index built or dropped CONCURRENTLY, or a table's autovacuum scale factor set; D1: the index, then PRAGMA optimize), the ledger records this key as who decided, and verify measures the queries it touches after the window — a regression is reverted automatically by the stored inverse. Applying the same id again is a no-op (`replayed: true`).",
+        "Apply a proposal on the attached database: its DDL runs (Postgres: an index built or dropped CONCURRENTLY, a table's autovacuum scale factor set, or a closed text column retyped to an enum of its CHECK's values; D1: the index, then PRAGMA optimize), the ledger records this key as who decided, and verify measures the queries it touches after the window — a regression is reverted automatically by the stored inverse. Applying the same id again is a no-op (`replayed: true`).",
       inputSchema: applyProposalInputShape,
-      // Index or storage-parameter DDL only (no row touched) with a stored
-      // inverse and auto-revert on regression;
+      // Index, storage-parameter or column-type DDL only (no row's value
+      // changes) with a stored inverse and auto-revert on regression;
       // a second call with the same id changes nothing.
       annotations: { destructiveHint: false, idempotentHint: true },
     },

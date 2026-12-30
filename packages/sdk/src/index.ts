@@ -242,7 +242,13 @@ export type DbaChange = {
       }
     | { verdict: "unmeasured"; reason: string }
     | null;
-  kind: "create_table" | "add_column" | "create_index" | "drop_index" | "tune_autovacuum";
+  kind:
+    | "create_table"
+    | "add_column"
+    | "create_index"
+    | "drop_index"
+    | "tune_autovacuum"
+    | "retype_column";
   table: string;
   ddl: string;
   inverse: string;

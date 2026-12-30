@@ -7,7 +7,10 @@
 // time, so the first read only keeps a baseline; the indexes' `idx_scan`
 // counts ride beside it, and an index none of the window used is a
 // `drop_index` (playbook kind 1, item 8); a table of the window whose dead rows
-// pile up under autovacuum's trigger is a `tune_autovacuum` (kind 2). D1:
+// pile up under autovacuum's trigger is a `tune_autovacuum` (kind 2); a text
+// column of the window's tables its CHECK closes to a set, which Postgres
+// judges every window statement on as an enum of that set, is a
+// `retype_column` (kind 3). D1:
 // Cloudflare already keeps the query insights (31 days), so the first read
 // proposes from the day before the attach; `observe_from` keeps the ISO hour
 // the next window starts at. A D1 index no plan of the window's texts names is
@@ -20,6 +23,7 @@ import {
   type IndexScanSnapshot,
   isD1ProposalDdl,
   observeAutovacuumLag,
+  observeClosedTextColumns,
   observeD1UnusedIndexes,
   observeD1Workload,
   observePostgresWorkload,
@@ -162,7 +166,8 @@ async function observePostgres(deps: DecideDeps, row: DueRow): Promise<Observed>
       ? await observeUnusedIndexes(query, "public", scansBefore, window)
       : [];
     const tunes = await observeAutovacuumLag(query, "public", window);
-    return { next, proposals: [...creates, ...drops, ...tunes] };
+    const retypes = await observeClosedTextColumns(query, "public", window);
+    return { next, proposals: [...creates, ...drops, ...tunes, ...retypes] };
   });
 }
 
