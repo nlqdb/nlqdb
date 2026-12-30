@@ -387,7 +387,7 @@ describe("retypeColumnProposal", () => {
     );
   });
 
-  it("refuses a column that isn't text, and a label that would end the DO block", () => {
+  it("refuses a column that isn't text", () => {
     expect(() =>
       retypeColumnProposal({
         ...retype([]),
@@ -396,14 +396,18 @@ describe("retypeColumnProposal", () => {
         columnDefault: null,
       }),
     ).toThrow(/not a text column/);
-    expect(() =>
-      retypeColumnProposal({
-        ...retype([]),
-        labels: ["a$nlqdb$b"],
-        check: { name: "c", def: "" },
-        columnDefault: null,
-      }),
-    ).toThrow(/\$nlqdb\$/);
+  });
+
+  it("quotes its DO block with a tag no name or label holds", () => {
+    const { ddl, inverse } = retypeColumnProposal({
+      ...retype([]),
+      table: "o$nlqdb$rders",
+      labels: ["a$nlqdb_1$b"],
+      check: { name: "c", def: "" },
+      columnDefault: null,
+    });
+    expect(ddl).toMatch(/^DO \$nlqdb_2\$ BEGIN\n[\s\S]*\nEND \$nlqdb_2\$$/);
+    expect(inverse).toMatch(/^DO \$nlqdb_1\$ BEGIN\n[\s\S]*\nEND \$nlqdb_1\$$/);
   });
 
   it("spells a name holding a backslash E'…', so it reads alike whatever standard_conforming_strings is", () => {

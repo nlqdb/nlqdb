@@ -292,7 +292,6 @@ export function autovacuumProposal(
 // them until the table's writes add up — until then every plan on it guesses.
 // No `IF EXISTS` anywhere:
 // a type name taken or a CHECK gone since the observe window fails loud.
-const DO_TAG = "$nlqdb$";
 const LOCK_TIMEOUT = "SET LOCAL lock_timeout = '3s';";
 const TEXT_TYPE = /^(?:text|character varying(?:\(\d+\))?)$/;
 // A name with a backslash is spelled `E'…'`, as `quote_literal` does: where
@@ -303,10 +302,14 @@ const sqlLiteral = (s: string) => {
   const quoted = `'${s.replaceAll("'", "''").replaceAll("\\", "\\\\")}'`;
   return s.includes("\\") ? `E${quoted}` : quoted;
 };
+// The first of `$nlqdb$`, `$nlqdb_1$`, … the body doesn't hold, so no name or
+// label closes the quote (a refusal would fail the DB's whole observe), and
+// the same fields render the same block (`validateProposalDdl`).
 const doBlock = (...statements: string[]) => {
   const body = [LOCK_TIMEOUT, ...statements].join("\n");
-  if (body.includes(DO_TAG)) throw new Error(`retype body contains ${DO_TAG}`);
-  return `DO ${DO_TAG} BEGIN\n${body}\nEND ${DO_TAG}`;
+  let tag = "$nlqdb$";
+  for (let n = 1; body.includes(tag); n++) tag = `$nlqdb_${n}$`;
+  return `DO ${tag} BEGIN\n${body}\nEND ${tag}`;
 };
 
 export function retypeColumnProposal(
