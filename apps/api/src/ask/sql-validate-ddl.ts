@@ -361,8 +361,9 @@ function checkRetype(p: RetypeColumnProposal): DdlValidationResult {
   const labels = columnIdents(p.column)
     .map((ident) => checkLabels(p.check.def, ident))
     .find((l) => l !== null);
+  // JSON, not a joined string: no label byte can make two lists encode alike.
   const same = (a: string[], b: string[]) =>
-    a.length === b.length && [...a].sort().join("\u0000") === [...b].sort().join("\u0000");
+    JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
   if (!labels || !same(labels, p.labels)) {
     return refuse(`CHECK (${p.column} IN (the enum's labels))`);
   }

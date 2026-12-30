@@ -422,6 +422,14 @@ describe("validateProposalDdl on a retype_column (GLOBAL-043 item 8, kind 3)", (
     ["a label short of the CHECK's", rendered({ labels: ["done", "open"] })],
     ["a label twice", rendered({ labels: ["done", "done", "open"] })],
     [
+      "labels split differently at a NUL",
+      rendered({
+        labels: ["a", "b\u0000c"],
+        check: { name: "c", def: "CHECK ((status = ANY (ARRAY['a\u0000b'::text, 'c'::text])))" },
+        columnDefault: null,
+      }),
+    ],
+    [
       "a CHECK with SQL past its labels",
       rendered({
         check: {
