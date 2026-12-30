@@ -115,11 +115,13 @@ export const vettedCodeOnly = (rel: string, scope: { index: string } | { column:
         AND vc.objid = ${index} AND vc.refclassid = ${REL("pg_class")} AND vc.refobjid = ${rel})`
     : "";
   const casts = index ? APP_CASTS : "";
+  // `[0-9]`, not `\d`: with `standard_conforming_strings` off a plain
+  // literal reads the backslash as an escape, and `(d+)` matches no funcid.
   const rewrite = column
     ? `NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits vh WHERE vh.inhparent = ${rel})
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint vk WHERE vk.conrelid = ${rel}
     AND EXISTS (SELECT 1
-      FROM pg_catalog.regexp_matches(vk.conbin::pg_catalog.text, ':(?:op)?funcid (\\d+)', 'g') vm
+      FROM pg_catalog.regexp_matches(vk.conbin::pg_catalog.text, ':(?:op)?funcid ([0-9]+)', 'g') vm
       JOIN pg_catalog.pg_proc vf ON vf.oid = vm[1]::pg_catalog.oid WHERE vf.provolatile <> 'i'))
   AND NOT EXISTS (SELECT 1 FROM (
       SELECT vk.conbin::pg_catalog.text FROM pg_catalog.pg_constraint vk WHERE vk.conrelid = ${rel}

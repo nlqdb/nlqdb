@@ -413,6 +413,12 @@ describe("retypeColumnProposal", () => {
     expect(ddl).toContain("RAISE EXCEPTION USING MESSAGE = E'app.o\\\\''rders holds");
     expect(ddl).toContain(`a.attname = 'status'`);
   });
+
+  it("holds no backslash its names don't, so its guard reads alike whatever standard_conforming_strings is", () => {
+    const { ddl, inverse } = retypeColumnProposal(retype([]));
+    expect(ddl).not.toContain("\\");
+    expect(inverse).not.toContain("\\");
+  });
 });
 
 describe("judgeRetyped", () => {
