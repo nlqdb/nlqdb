@@ -4,8 +4,8 @@
 //
 // Verify re-reads the proposal's own fingerprint over a window after the
 // apply and compares its p95 estimate with the one the proposal was made on.
-// More than 10 % worse reverts — always, whoever approved the apply; the
-// inverse is the one stored on the proposal, never re-derived.
+// More than 10 % and 0.1 ms worse reverts — always, whoever approved the
+// apply; the inverse is the one stored on the proposal, never re-derived.
 
 import { buildVetted, vettedCodeOnly } from "./dba-app-code.ts";
 import { OWNS_AUTOVACUUM } from "./dba-observe-postgres-autovacuum.ts";
@@ -26,6 +26,14 @@ import { quoteIdent } from "./render-byo-postgres.ts";
 
 // `GLOBAL-043` item 7's regression bound (after > before × 1.1 reverts).
 export const REGRESSION_BOUND = 1.1;
+// ...and by more than this: a sub-0.1 ms statement's p95 estimate jitters by
+// tens of µs window to window (an A/A pair of windows reverted 34 of 40 on
+// the ratio alone), while the scan a lost index forces costs more.
+const NOISE_FLOOR_MS = 0.1;
+
+// Pure: whether a Postgres p95 estimate regressed past item 7's bound.
+const regressed = (beforeMs: number, afterMs: number) =>
+  afterMs > beforeMs * REGRESSION_BOUND && afterMs - beforeMs > NOISE_FLOOR_MS;
 
 // Nothing to compare: a catalog-tier proposal names no query, or the window
 // never ran it. Kept, and claims no delta.
@@ -65,7 +73,7 @@ export function judgeApplied(
   const now = after.find((w) => w.fingerprint === target.fingerprint);
   if (!now) return { verdict: "unmeasured", reason: "fingerprint did not run in the window" };
   return {
-    verdict: now.p95EstimateMs > target.p95EstimateMs * REGRESSION_BOUND ? "revert" : "keep",
+    verdict: regressed(target.p95EstimateMs, now.p95EstimateMs) ? "revert" : "keep",
     fingerprint: target.fingerprint,
     beforeP95Ms: target.p95EstimateMs,
     afterP95Ms: now.p95EstimateMs,
@@ -73,7 +81,7 @@ export function judgeApplied(
 }
 
 // Pure: the verdict on a table-level change from the fingerprints of its table
-// that ran in both windows: any `guard` fingerprint more than 10 % slower
+// that ran in both windows: any `guard` fingerprint that `regressed`
 // reverts (the worst one is reported); otherwise it is kept on its heaviest
 // `gain` fingerprint — what the change was for — or, with none rerun, its
 // heaviest guard.
@@ -94,7 +102,7 @@ function judgeOnTable(
   const guarded = rerun(guard);
   const ratio = ({ a, b }: (typeof guarded)[number]) => a.p95EstimateMs / b.p95EstimateMs;
   const worst = guarded
-    .filter((r) => r.a.p95EstimateMs > r.b.p95EstimateMs * REGRESSION_BOUND)
+    .filter((r) => regressed(r.b.p95EstimateMs, r.a.p95EstimateMs))
     .sort((x, y) => ratio(y) - ratio(x))[0];
   const shown = worst ?? rerun(gain)[0] ?? guarded[0];
   if (!shown) {

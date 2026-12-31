@@ -80,7 +80,7 @@ string — and every other band is secondary to row 1.
 | No `pg_stat_statements` | Extension not enabled | Catalog-tier proposals only, and the one statement (or host toggle) that enables it | Enable it; workload proposals follow after a snapshot window |
 | No HypoPG | Host lacks it (RDS) | The expected effect from `pg_stats` selectivity, labelled as an estimate; the verify window decides | Apply; the measurement keeps or reverts it |
 | Read-only role | The role can observe but does not own the tables | Every proposal as a copy-paste migration with its inverse — never a silent skip | Run it by hand, or grant the owner role |
-| Regression in the window | p95 on the fingerprint worsens by > 10 % | Auto-reverted; both measurements on the ledger row | Nothing — the old plan is back |
+| Regression in the window | p95 on the fingerprint worsens by > 10 % and > 0.1 ms (below that, the estimate's own jitter) | Auto-reverted; both measurements on the ledger row | Nothing — the old plan is back |
 | An agent's apply regresses | An agent principal approved it | Auto-reverted exactly like a human's; both measurements in the ledger, the agent's principal named | Restrict that agent's category in `/app/dba` |
 | Too big to build | A D1 index can't finish inside D1's 30 s statement cap | The proposal says so and offers the DDL for a maintenance window | Run it in that window |
 | Nothing to improve | Healthy DB | "Nothing worth changing yet — watching" and what was checked; never an invented proposal | Leave it attached |

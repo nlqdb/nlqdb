@@ -45,9 +45,15 @@ async function seed(adminUrl: string): Promise<string> {
   return target.href;
 }
 
-// The app's hot lookup: a range the last few rows match.
-async function runLookups(target: string, n: number) {
+// The app's hot lookup: a range the last few rows match. `slow` forces JIT
+// on its runs — an injected regression, as in packages/db's KPI C test.
+async function runLookups(target: string, n: number, slow = false) {
   const app = postgres(target, { max: 1, prepare: false, onnotice: () => {} });
+  if (slow) {
+    for (const knob of ["jit_above_cost", "jit_inline_above_cost", "jit_optimize_above_cost"]) {
+      await app.unsafe(`SET ${knob} = 0`, []);
+    }
+  }
   for (let i = 0; i < n; i++) await app.unsafe(LOOKUP, [49_990]);
   await app.end();
 }
@@ -158,7 +164,8 @@ describe.skipIf(!url)("the spike's apply step on a synthetic Postgres", () => {
       const again = await spikeApplyStep(conn.query, [proposal], now + 2 * VERIFY_WINDOW_SEC);
       expect(again.step === "measured" && again.verification).toEqual(judged.verification);
 
-      // A regression: the same index judged against an impossible before.
+      // A regression: the same index judged against an impossible before, its
+      // lookups slowed past the 0.1 ms noise floor.
       const { rows } = await conn.query(
         "SELECT c.relname, obj_description(c.oid, 'pg_class') AS note FROM pg_class c WHERE c.relname LIKE 'nlqdb\\_%'",
         [],
@@ -172,7 +179,7 @@ describe.skipIf(!url)("the spike's apply step on a synthetic Postgres", () => {
         [rows[0]?.["relname"], `nlqdb spike apply: ${JSON.stringify(note)}`],
       );
       await conn.query(String(ddl[0]?.["ddl"]), []);
-      await runLookups(target, 10);
+      await runLookups(target, 10, true);
       const reverted = await spikeApplyStep(conn.query, [proposal], now + VERIFY_WINDOW_SEC);
       expect(reverted.step === "measured" && reverted.verification?.verdict).toBe("revert");
       const { rows: left } = await conn.query(
