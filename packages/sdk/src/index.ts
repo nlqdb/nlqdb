@@ -222,7 +222,7 @@ export type DatabaseSummary = {
 // is the proposal's sentence; null on committed hosted-path rows.
 // `verification` is verify's verdict once an applied proposal's window has
 // passed (`reverted`: its p95 est. — on a D1, its mean time or rows read per
-// run — ran > 10 % worse (a p95 est. also by > 0.1 ms) and its inverse ran).
+// run — ran > 10 % worse (a p95 est. also by > 0.1 ms and past its sampling error) and its inverse ran).
 export type DbaChange = {
   id: number;
   origin: "insert" | "ask" | "attach";
