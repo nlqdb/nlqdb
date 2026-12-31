@@ -141,10 +141,22 @@ export function judgeRetyped(
   const { reads, writes } = proposal.evidence;
   const failing = failingStatement([...reads, ...writes], after);
   if (failing) return { verdict: "revert", ...failing };
-  const before = new Map([...reads, ...writes].map((e) => [e.query, e.fingerprint]));
-  const matched = after.map((w) => ({ ...w, fingerprint: before.get(w.query) ?? w.fingerprint }));
+  const before = new Map([...reads, ...writes].map((e) => [statementKey(e.query), e.fingerprint]));
+  const matched = after.map((w) => ({
+    ...w,
+    fingerprint: before.get(statementKey(w.query)) ?? w.fingerprint,
+  }));
   return judgeOnTable([...reads, ...writes], reads, matched);
 }
+
+// `pg_stat_statements` keeps the first text it saw for a queryid, comments and
+// all (sqlcommenter's per-request trace id), so a retyped statement's new
+// queryid can carry other comments than its old one did.
+const statementKey = (query: string) =>
+  query
+    .replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 
 // Calls a statement must be expected to make in the window after before its
 // absence means anything; fewer is traffic noise.
@@ -152,7 +164,7 @@ const MIN_EXPECTED_CALLS = 20;
 // A statement making less than this share of its expected calls is failing.
 const FAILING_SHARE = 0.5;
 
-// Pure: the retyped statement whose calls now fail, or null. A failed
+// Pure: the statement on the retyped table whose calls now fail, or null. A failed
 // statement leaves no `pg_stat_statements` row, so the enum's failures — a
 // value outside the set, a string a client sends typed as varchar (JDBC's
 // default; there is no `enum = varchar` operator) — show only as calls
@@ -168,11 +180,12 @@ function failingStatement(
 ): { fingerprint: string; expectedCalls: number; afterCalls: number } | null {
   const texts = new Map<string, { fingerprint: string; before: number; after: number }>();
   for (const e of guard) {
-    const t = texts.get(e.query) ?? { fingerprint: e.fingerprint, before: 0, after: 0 };
-    texts.set(e.query, { ...t, before: t.before + e.calls });
+    const key = statementKey(e.query);
+    const t = texts.get(key) ?? { fingerprint: e.fingerprint, before: 0, after: 0 };
+    texts.set(key, { ...t, before: t.before + e.calls });
   }
   for (const w of after) {
-    const t = texts.get(w.query);
+    const t = texts.get(statementKey(w.query));
     if (t) t.after += w.calls;
   }
   const all = [...texts.values()];
@@ -343,7 +356,7 @@ async function stillOurs(query: PostgresQueryFn, proposal: Proposal): Promise<Un
   if (proposal.kind === "retype_column" && !(await isStillRetyped(query, proposal))) {
     return {
       verdict: "unmeasured",
-      reason: `its table ran slower, but since the apply ${proposal.table}.${proposal.column} was retyped, its default or its enum's values changed, something new depends on the column or the enum (a view, function, column, constraint, trigger or expression index), the table now holds code the restore's rewrite would run, or a constraint took the CHECK's name; not restored, so the owner's change stands`,
+      reason: `its table ran slower or one of its statements stopped running, but since the apply ${proposal.table}.${proposal.column} was retyped, its default or its enum's values changed, something new depends on the column or the enum (a view, function, column, constraint, trigger or expression index), the table now holds code the restore's rewrite would run, or a constraint took the CHECK's name; not restored, so the owner's change stands`,
     };
   }
   return null;

@@ -508,6 +508,15 @@ describe("judgeRetyped on statements the enum makes fail", () => {
     expect(judgeRetyped(p, split).verdict).toBe("keep");
   });
 
+  it("keeps it when the new queryid's first text carries another request's comment", () => {
+    const after = [
+      ran("r2", GROUPED, 300),
+      ran("s2", `/* traceparent='00-ab-01' */ ${BY_STATUS}`, 290),
+      ran("w2", `${UPDATE} -- action:checkout`, 300),
+    ];
+    expect(judgeRetyped(p, after).verdict).toBe("keep");
+  });
+
   it("restores it when every statement of its table stopped, with no pace left to read", () => {
     expect(judgeRetyped(p, [ran("x", "SELECT 2", 500)])).toMatchObject({
       verdict: "revert",
