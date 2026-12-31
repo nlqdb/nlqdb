@@ -151,10 +151,11 @@ export function judgeRetyped(
 
 // `pg_stat_statements` keeps the first text it saw for a queryid, comments and
 // all (sqlcommenter's per-request trace id), so a retyped statement's new
-// queryid can carry other comments than its old one did.
+// queryid can carry other comments than its old one did. A quoted token is
+// kept whole, so a `--` inside `"rate--usd"` can't cut two statements to one key.
 const statementKey = (query: string) =>
   query
-    .replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, " ")
+    .replace(/("[^"]*"|'[^']*')|\/\*[\s\S]*?\*\/|--[^\n]*/g, (m, quoted) => quoted ?? " ")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -356,7 +357,7 @@ async function stillOurs(query: PostgresQueryFn, proposal: Proposal): Promise<Un
   if (proposal.kind === "retype_column" && !(await isStillRetyped(query, proposal))) {
     return {
       verdict: "unmeasured",
-      reason: `its table ran slower or one of its statements stopped running, but since the apply ${proposal.table}.${proposal.column} was retyped, its default or its enum's values changed, something new depends on the column or the enum (a view, function, column, constraint, trigger or expression index), the table now holds code the restore's rewrite would run, or a constraint took the CHECK's name; not restored, so the owner's change stands`,
+      reason: `its table ran slower or one of its statements ran under half its expected calls, but since the apply ${proposal.table}.${proposal.column} was retyped, its default or its enum's values changed, something new depends on the column or the enum (a view, function, column, constraint, trigger or expression index), the table now holds code the restore's rewrite would run, or a constraint took the CHECK's name; not restored, so the owner's change stands`,
     };
   }
   return null;

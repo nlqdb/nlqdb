@@ -517,6 +517,30 @@ describe("judgeRetyped on statements the enum makes fail", () => {
     expect(judgeRetyped(p, after).verdict).toBe("keep");
   });
 
+  it("reads a `--` inside a quoted name as part of the name, not a comment", () => {
+    const USD = 'SELECT "rate--usd" FROM app.orders WHERE status = $1';
+    const EUR = 'SELECT "rate--eur" FROM app.orders WHERE id = $1';
+    const quoted = retype(
+      [
+        ["u", USD, 1],
+        ["e", EUR, 1],
+      ],
+      [],
+    );
+    const q = {
+      ...quoted,
+      evidence: {
+        ...quoted.evidence,
+        reads: quoted.evidence.reads.map((e) => ({ ...e, calls: 100 })),
+      },
+    };
+    expect(judgeRetyped(q, [ran("e2", EUR, 300)])).toMatchObject({
+      verdict: "revert",
+      fingerprint: "u",
+      afterCalls: 0,
+    });
+  });
+
   it("restores it when every statement of its table stopped, with no pace left to read", () => {
     expect(judgeRetyped(p, [ran("x", "SELECT 2", 500)])).toMatchObject({
       verdict: "revert",
