@@ -53,8 +53,8 @@ export type WorkloadEvidence = {
 // Playbook kind 1 (`GLOBAL-043` item 8): an index no query used over a whole
 // observe window. Dropping it saves its upkeep on every write and its disk;
 // verify re-reads the table's fingerprints from the window it was proposed in
-// — the writes are the gain, a read more than 10 % slower reverts. `columns`
-// are its key columns, for the card; `index` its own name, not nlqdb's.
+// — the writes are the gain, a read that `regressed` reverts. `columns` are
+// its key columns, for the card; `index` its own name, not nlqdb's.
 export type DropIndexProposal = {
   kind: "drop_index";
   tier: 1;
@@ -81,8 +81,8 @@ export type DropIndexProposal = {
 // the server's vacuum trigger (`threshold + scale_factor × rows`, 0.2 by
 // default: a fifth of the table dead before autovacuum starts). The proposal
 // lowers the table's own scale factor so autovacuum keeps up; verify re-reads
-// its table's fingerprints — the reads are the gain, any read or write more
-// than 10 % slower (the extra vacuum work lands on both) reverts.
+// its table's fingerprints — the reads are the gain, any read or write that
+// `regressed` (the extra vacuum work lands on both) reverts.
 export type AutovacuumProposal = {
   kind: "tune_autovacuum";
   tier: 1;
@@ -108,7 +108,7 @@ export type AutovacuumProposal = {
 // whole-table reads (a `GROUP BY` on it) wade through fewer pages. The writes
 // it accepts don't change: the enum rejects what the CHECK rejected. Verify
 // re-reads its table's fingerprints — the reads are the gain, any read or
-// write more than 10 % slower reverts. `from` is the column's type as
+// write that `regressed` reverts. `from` is the column's type as
 // `format_type` names it; `labels` the enum's values in the column's
 // collation order, so `ORDER BY` on it returns what it did as text. Its
 // fingerprints carry their text: a statement on the retyped column plans with

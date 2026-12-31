@@ -106,8 +106,8 @@ export const JOBS: Job[] = [
   },
   {
     // GLOBAL-043 items 4 and 7 — verify after the window: judges each applied
-    // proposal whose 72 h window has passed and reverts a > 10 % worse p95
-    // est., whoever applied it. :16, off the ticks the other jobs share.
+    // proposal whose 72 h window has passed and reverts a p95 est. > 10 % and
+    // > 0.1 ms worse, whoever applied it. :16, off the ticks the other jobs share.
     name: "dba_verify",
     when: hourlyAt(16),
     run: async (env, scheduledTime) => {

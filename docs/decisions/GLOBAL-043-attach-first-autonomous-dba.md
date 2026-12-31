@@ -54,7 +54,8 @@ iterate → retro → cleanup loop stand.
      (Supabase, Neon; not RDS), else `pg_stats` heuristics and the verify
      window judges. Tier 3 truth — re-read Tier 1 for the same fingerprints
      after apply → p95 delta → keep, or revert if it is > 10 % worse
-     (`GLOBAL-041` KPI 3's regression bound). `pg_stat_statements` keeps
+     (`GLOBAL-041` KPI 3's regression bound) and by > 0.1 ms, the p95
+     estimate's window-to-window jitter on a sub-ms statement. `pg_stat_statements` keeps
      no percentiles, so the Postgres p95 is estimated per window as
      mean + 1.65 σ from the diffed counters and labelled an estimate
      ([pgMustard](https://www.pgmustard.com/blog/approximate-the-p99-of-a-query-with-pgstatstatements)). The verify window is 72 h on

@@ -65,6 +65,12 @@ describe("judgeApplied", () => {
     expect(judgeApplied(proposal(2), [window("42", 2.21)]).verdict).toBe("revert");
   });
 
+  it("reads a slip of 0.1 ms or less as jitter, however large its ratio", () => {
+    expect(judgeApplied(proposal(0.036), [window("42", 0.045)]).verdict).toBe("keep");
+    expect(judgeApplied(proposal(0.02), [window("42", 0.12)]).verdict).toBe("keep");
+    expect(judgeApplied(proposal(0.02), [window("42", 0.121)]).verdict).toBe("revert");
+  });
+
   it("claims no delta without a fingerprint to compare", () => {
     expect(judgeApplied(proposal(), [window("42", 9)]).verdict).toBe("unmeasured");
     expect(judgeApplied(proposal(2), [window("7", 9)]).verdict).toBe("unmeasured");
@@ -249,6 +255,11 @@ describe("judgeTuned", () => {
       beforeP95Ms: 2,
       afterP95Ms: 1.8,
     });
+  });
+
+  it("keeps when a fast write only jitters past 10 %: 0.016 → 0.048 ms", () => {
+    const p = tune([seen("r", 2)], [seen("w", 0.016)]);
+    expect(judgeTuned(p, [window("r", 2), window("w", 0.048)]).verdict).toBe("keep");
   });
 
   it("reverts on a write past 10 % — the extra vacuum work lands on writes too", () => {
