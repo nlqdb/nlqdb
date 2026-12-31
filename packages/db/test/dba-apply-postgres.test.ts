@@ -453,6 +453,108 @@ describe("judgeRetyped", () => {
   });
 });
 
+describe("judgeRetyped on statements the enum makes fail", () => {
+  const GROUPED = "SELECT status, count(*) FROM app.orders GROUP BY status";
+  const BY_STATUS = "SELECT id FROM app.orders WHERE status = $1";
+  const UPDATE = "UPDATE app.orders SET status = $1 WHERE id = $2";
+  // Each statement ran 100 times in the observe window.
+  const p = (() => {
+    const base = retype(
+      [
+        ["r", GROUPED, 18],
+        ["s", BY_STATUS, 1],
+      ],
+      [["w", UPDATE, 1]],
+    );
+    const hundred = (e: (typeof base.evidence.reads)[number]) => ({ ...e, calls: 100 });
+    return {
+      ...base,
+      evidence: {
+        ...base.evidence,
+        reads: base.evidence.reads.map(hundred),
+        writes: base.evidence.writes.map(hundred),
+      },
+    };
+  })();
+  const ran = (fingerprint: string, query: string, calls: number): FingerprintWindow => ({
+    ...window(fingerprint, 1, calls),
+    query,
+  });
+
+  it("restores the column when a statement stops running: a JDBC client's varchar parameter fails on the enum", () => {
+    const after = [ran("r2", GROUPED, 300), ran("w2", UPDATE, 290)];
+    expect(judgeRetyped(p, after)).toEqual({
+      verdict: "revert",
+      fingerprint: "s",
+      expectedCalls: 295,
+      afterCalls: 0,
+    });
+  });
+
+  it("restores it when a statement runs at under half its table's pace: values outside the set now fail", () => {
+    const after = [ran("r2", GROUPED, 300), ran("s2", BY_STATUS, 100), ran("w2", UPDATE, 300)];
+    expect(judgeRetyped(p, after)).toMatchObject({ verdict: "revert", fingerprint: "s" });
+  });
+
+  it("keeps it when the whole table slowed down alike, or a text split across queryids", () => {
+    const quiet = [ran("r2", GROUPED, 40), ran("s2", BY_STATUS, 35), ran("w2", UPDATE, 45)];
+    expect(judgeRetyped(p, quiet).verdict).toBe("keep");
+    const split = [
+      ran("r2", GROUPED, 300),
+      ran("s2", BY_STATUS, 140),
+      ran("s3", BY_STATUS, 150),
+      ran("w2", UPDATE, 300),
+    ];
+    expect(judgeRetyped(p, split).verdict).toBe("keep");
+  });
+
+  it("keeps it when the new queryid's first text carries another request's comment", () => {
+    const after = [
+      ran("r2", GROUPED, 300),
+      ran("s2", `/* traceparent='00-ab-01' */ ${BY_STATUS}`, 290),
+      ran("w2", `${UPDATE} -- action:checkout`, 300),
+    ];
+    expect(judgeRetyped(p, after).verdict).toBe("keep");
+  });
+
+  it("reads a `--` inside a quoted name as part of the name, not a comment", () => {
+    const USD = 'SELECT "rate--usd" FROM app.orders WHERE status = $1';
+    const EUR = 'SELECT "rate--eur" FROM app.orders WHERE id = $1';
+    const quoted = retype(
+      [
+        ["u", USD, 1],
+        ["e", EUR, 1],
+      ],
+      [],
+    );
+    const q = {
+      ...quoted,
+      evidence: {
+        ...quoted.evidence,
+        reads: quoted.evidence.reads.map((e) => ({ ...e, calls: 100 })),
+      },
+    };
+    expect(judgeRetyped(q, [ran("e2", EUR, 300)])).toMatchObject({
+      verdict: "revert",
+      fingerprint: "u",
+      afterCalls: 0,
+    });
+  });
+
+  it("restores it when every statement of its table stopped, with no pace left to read", () => {
+    expect(judgeRetyped(p, [ran("x", "SELECT 2", 500)])).toMatchObject({
+      verdict: "revert",
+      expectedCalls: 100,
+      afterCalls: 0,
+    });
+  });
+
+  it("reads too few calls as noise: 10 before, none after, stays unmeasured", () => {
+    const few = retype([["r", GROUPED, 18]]);
+    expect(judgeRetyped(few, []).verdict).toBe("unmeasured");
+  });
+});
+
 describe("verifyApplied on a retype", () => {
   const GROUPED = "SELECT status, count(*) FROM app.orders GROUP BY status";
   const p = retype([["r", GROUPED, 2]]);

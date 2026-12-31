@@ -17,6 +17,7 @@ import type {
   DropIndexProposal,
   Proposal,
   RetypeColumnProposal,
+  TextedEvidence,
   WorkloadEvidence,
 } from "./dba-proposal.ts";
 import { withDbaSpan } from "./dba-span.ts";
@@ -32,6 +33,8 @@ type Unmeasured = { verdict: "unmeasured"; reason: string };
 
 export type PostgresVerification =
   | { verdict: "keep" | "revert"; fingerprint: string; beforeP95Ms: number; afterP95Ms: number }
+  // A retyped statement running under half its expected calls: they fail (`failingStatement`).
+  | { verdict: "revert"; fingerprint: string; expectedCalls: number; afterCalls: number }
   | Unmeasured;
 
 // A D1 query text: its analytics keep no percentile, so mean time and rows
@@ -129,15 +132,81 @@ export function judgeTuned(
 // Pure: a `retype_column` verdict. The enum's casts and comparisons touch
 // reads and writes alike, so both guard; the reads, scanning a smaller table,
 // are the gain. A statement on the column has a new queryid after the retype,
-// so the window after is matched to the proposal's fingerprints by text.
+// so the window after is matched to the proposal's fingerprints by text. A
+// statement the enum makes fail first reverts (`failingStatement`).
 export function judgeRetyped(
   proposal: RetypeColumnProposal,
   after: FingerprintWindow[],
 ): PostgresVerification {
   const { reads, writes } = proposal.evidence;
-  const before = new Map([...reads, ...writes].map((e) => [e.query, e.fingerprint]));
-  const matched = after.map((w) => ({ ...w, fingerprint: before.get(w.query) ?? w.fingerprint }));
+  const failing = failingStatement([...reads, ...writes], after);
+  if (failing) return { verdict: "revert", ...failing };
+  const before = new Map([...reads, ...writes].map((e) => [statementKey(e.query), e.fingerprint]));
+  const matched = after.map((w) => ({
+    ...w,
+    fingerprint: before.get(statementKey(w.query)) ?? w.fingerprint,
+  }));
   return judgeOnTable([...reads, ...writes], reads, matched);
+}
+
+// `pg_stat_statements` keeps the first text it saw for a queryid, comments and
+// all (sqlcommenter's per-request trace id), so a retyped statement's new
+// queryid can carry other comments than its old one did. A quoted token is
+// kept whole, so a `--` inside `"rate--usd"` can't cut two statements to one key.
+const statementKey = (query: string) =>
+  query
+    .replace(/("[^"]*"|'[^']*')|\/\*[\s\S]*?\*\/|--[^\n]*/g, (m, quoted) => quoted ?? " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+// Calls a statement must be expected to make in the window after before its
+// absence means anything; fewer is traffic noise.
+const MIN_EXPECTED_CALLS = 20;
+// A statement making less than this share of its expected calls is failing.
+const FAILING_SHARE = 0.5;
+
+// Pure: the statement on the retyped table whose calls now fail, or null. A failed
+// statement leaves no `pg_stat_statements` row, so the enum's failures — a
+// value outside the set, a string a client sends typed as varchar (JDBC's
+// default; there is no `enum = varchar` operator) — show only as calls
+// missing from the window after. Each statement's calls are expected at the
+// pace of its table's other statements, before → after; with none of those
+// still running (it is the table's only statement, or all of them stopped)
+// there is no pace to read, so only a statement gone entirely counts — the
+// window after (72 h) is never shorter than the observe window. Same text,
+// summed: a client's parameter types split one text across queryids.
+function failingStatement(
+  guard: TextedEvidence[],
+  after: FingerprintWindow[],
+): { fingerprint: string; expectedCalls: number; afterCalls: number } | null {
+  const texts = new Map<string, { fingerprint: string; before: number; after: number }>();
+  for (const e of guard) {
+    const key = statementKey(e.query);
+    const t = texts.get(key) ?? { fingerprint: e.fingerprint, before: 0, after: 0 };
+    texts.set(key, { ...t, before: t.before + e.calls });
+  }
+  for (const w of after) {
+    const t = texts.get(statementKey(w.query));
+    if (t) t.after += w.calls;
+  }
+  const all = [...texts.values()];
+  const totalBefore = all.reduce((n, t) => n + t.before, 0);
+  const totalAfter = all.reduce((n, t) => n + t.after, 0);
+  let worst: { fingerprint: string; expectedCalls: number; afterCalls: number } | null = null;
+  for (const t of all) {
+    const othersBefore = totalBefore - t.before;
+    const othersAfter = totalAfter - t.after;
+    const paced = othersBefore > 0 && othersAfter > 0;
+    const expectedCalls = paced ? (t.before * othersAfter) / othersBefore : t.before;
+    if (expectedCalls < MIN_EXPECTED_CALLS) continue;
+    const fails = paced ? t.after < expectedCalls * FAILING_SHARE : t.after === 0;
+    if (!fails) continue;
+    const share = t.after / expectedCalls;
+    if (!worst || share < worst.afterCalls / worst.expectedCalls) {
+      worst = { fingerprint: t.fingerprint, expectedCalls, afterCalls: t.after };
+    }
+  }
+  return worst;
 }
 
 // Runs the proposal's DDL. A failed `CONCURRENTLY` build leaves an invalid
@@ -288,7 +357,7 @@ async function stillOurs(query: PostgresQueryFn, proposal: Proposal): Promise<Un
   if (proposal.kind === "retype_column" && !(await isStillRetyped(query, proposal))) {
     return {
       verdict: "unmeasured",
-      reason: `its table ran slower, but since the apply ${proposal.table}.${proposal.column} was retyped, its default or its enum's values changed, something new depends on the column or the enum (a view, function, column, constraint, trigger or expression index), the table now holds code the restore's rewrite would run, or a constraint took the CHECK's name; not restored, so the owner's change stands`,
+      reason: `its table ran slower or one of its statements ran under half its expected calls, but since the apply ${proposal.table}.${proposal.column} was retyped, its default or its enum's values changed, something new depends on the column or the enum (a view, function, column, constraint, trigger or expression index), the table now holds code the restore's rewrite would run, or a constraint took the CHECK's name; not restored, so the owner's change stands`,
     };
   }
   return null;

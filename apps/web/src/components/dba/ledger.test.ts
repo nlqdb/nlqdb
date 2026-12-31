@@ -97,6 +97,21 @@ describe("describeChange", () => {
     );
   });
 
+  it("shows a retype restored because one of its queries' calls failed on the enum", () => {
+    expect(
+      describeChange({
+        kind: "retype_column",
+        table: "tickets",
+        origin: "attach",
+        reason: "tickets.status holds one of the 4 values its CHECK allows.",
+        status: "reverted",
+        verification: { verdict: "revert", fingerprint: "s", expectedCalls: 29.09, afterCalls: 0 },
+      }),
+    ).toBe(
+      "Reverted: a query ran 0 times since the retype where 29 were expected, its calls failing on the enum — tickets.status holds one of the 4 values its CHECK allows.",
+    );
+  });
+
   it("shows a D1 verdict's mean time and rows read (D1 keeps no percentile)", () => {
     const d1 = {
       query: "SELECT id FROM posts WHERE title = ?",
