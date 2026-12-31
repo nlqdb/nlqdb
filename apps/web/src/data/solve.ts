@@ -2710,7 +2710,7 @@ export const SOLVE_ENTRIES: SolveEntry[] = [
       "`nlq attach` reads the catalog and proposes an index for every foreign key no index leads with — seconds after attach, no extension needed.",
       "With `pg_stat_statements` on Postgres 16+, it diffs a 24-hour window and plans each hot query with `EXPLAIN (GENERIC_PLAN)`, never executing it.",
       "A selective sequential-scanned filter becomes one `CREATE INDEX CONCURRENTLY` proposal with its `DROP INDEX` inverse; `nlq apply <id>` builds it without blocking writes.",
-      "72 hours later it re-reads that query's counters; a p95 estimate over 10 % (and 0.1 ms) worse runs the inverse, with no action from you.",
+      "72 hours later it re-reads that query's counters; a p95 estimate over 10 % (and 0.1 ms) worse runs the inverse; no action from you.",
     ],
     whatItDoesnt: [
       "No exact p95 — `pg_stat_statements` keeps no percentiles, so nlqdb estimates p95 as mean + 1.65 σ over the window and labels it an estimate everywhere.",
