@@ -33,7 +33,7 @@ type Unmeasured = { verdict: "unmeasured"; reason: string };
 
 export type PostgresVerification =
   | { verdict: "keep" | "revert"; fingerprint: string; beforeP95Ms: number; afterP95Ms: number }
-  // A retyped statement that stopped running: its calls now fail (`failingStatement`).
+  // A retyped statement running under half its expected calls: they fail (`failingStatement`).
   | { verdict: "revert"; fingerprint: string; expectedCalls: number; afterCalls: number }
   | Unmeasured;
 
@@ -148,9 +148,9 @@ export function judgeRetyped(
 
 // Calls a statement must be expected to make in the window after before its
 // absence means anything; fewer is traffic noise.
-export const MIN_EXPECTED_CALLS = 20;
+const MIN_EXPECTED_CALLS = 20;
 // A statement making less than this share of its expected calls is failing.
-export const FAILING_SHARE = 0.5;
+const FAILING_SHARE = 0.5;
 
 // Pure: the retyped statement whose calls now fail, or null. A failed
 // statement leaves no `pg_stat_statements` row, so the enum's failures — a
@@ -162,7 +162,7 @@ export const FAILING_SHARE = 0.5;
 // there is no pace to read, so only a statement gone entirely counts — the
 // window after (72 h) is never shorter than the observe window. Same text,
 // summed: a client's parameter types split one text across queryids.
-export function failingStatement(
+function failingStatement(
   guard: TextedEvidence[],
   after: FingerprintWindow[],
 ): { fingerprint: string; expectedCalls: number; afterCalls: number } | null {

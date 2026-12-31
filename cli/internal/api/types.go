@@ -227,7 +227,7 @@ type Verification struct {
 	Fingerprint string   `json:"fingerprint,omitempty"`
 	BeforeP95Ms *float64 `json:"beforeP95Ms,omitempty"`
 	AfterP95Ms  *float64 `json:"afterP95Ms,omitempty"`
-	// A retype restored because a statement stopped running (its calls fail).
+	// A retype restored because a statement ran under half its expected calls (they fail).
 	ExpectedCalls  *float64 `json:"expectedCalls,omitempty"`
 	AfterCalls     *float64 `json:"afterCalls,omitempty"`
 	Query          string   `json:"query,omitempty"`

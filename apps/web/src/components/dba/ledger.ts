@@ -21,7 +21,7 @@ export function describeChange(
   if (c.status === "rejected") return `Rejected, not applied — ${c.reason ?? c.table}`;
   const v = c.verification;
   if (v && "expectedCalls" in v) {
-    return `Reverted: a query stopped running since the retype (${Math.round(v.afterCalls)} calls where ${Math.round(v.expectedCalls)} were expected), so its calls were failing — ${c.reason ?? c.table}`;
+    return `Reverted: a query ran ${Math.round(v.afterCalls)} times since the retype where ${Math.round(v.expectedCalls)} were expected, its calls failing on the enum — ${c.reason ?? c.table}`;
   }
   if (v && v.verdict !== "unmeasured") {
     // A D1 keeps no percentile: its verdict reads mean time and rows read, and

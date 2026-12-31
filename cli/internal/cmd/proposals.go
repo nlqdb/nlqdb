@@ -64,7 +64,7 @@ ones with verify's verdict once their window has passed.`,
 				if v := p.Verification; v != nil {
 					status += ", verify: " + v.Verdict
 					if v.ExpectedCalls != nil && v.AfterCalls != nil {
-						status += fmt.Sprintf(" (a query stopped running: %.0f calls where %.0f expected)", *v.AfterCalls, *v.ExpectedCalls)
+						status += fmt.Sprintf(" (a query failing on the enum: %.0f calls where %.0f expected)", *v.AfterCalls, *v.ExpectedCalls)
 					} else if v.BeforeP95Ms != nil && v.AfterP95Ms != nil {
 						status += fmt.Sprintf(" (p95 %s → %s ms)", ms(*v.BeforeP95Ms), ms(*v.AfterP95Ms))
 					} else if v.BeforeMeanMs != nil && v.AfterMeanMs != nil && v.BeforeRowsRead != nil && v.AfterRowsRead != nil {
