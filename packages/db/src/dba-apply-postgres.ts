@@ -4,8 +4,9 @@
 //
 // Verify re-reads the proposal's own fingerprint over a window after the
 // apply and compares its p95 estimate with the one the proposal was made on.
-// More than 10 % and 0.1 ms worse reverts — always, whoever approved the
-// apply; the inverse is the one stored on the proposal, never re-derived.
+// More than 10 %, 0.1 ms and twice its sampling error worse reverts — always,
+// whoever approved the apply; the inverse is the one stored on the proposal,
+// never re-derived.
 
 import { buildVetted, vettedCodeOnly } from "./dba-app-code.ts";
 import { OWNS_AUTOVACUUM } from "./dba-observe-postgres-autovacuum.ts";
@@ -30,10 +31,32 @@ export const REGRESSION_BOUND = 1.1;
 // tens of µs window to window (an A/A pair of windows reverted 34 of 40 on
 // the ratio alone), while the scan a lost index forces costs more.
 const NOISE_FLOOR_MS = 0.1;
+// ...and by more than this many standard errors of the two estimates: a
+// 10-call window of a 2 ms scan swings its p95 estimate past 10 % on
+// sampling alone (an A/A pair reverted 1–5 of 40 on the bounds above).
+const SAMPLING_Z = 2;
 
-// Pure: whether a Postgres p95 estimate regressed past item 7's bound.
-const regressed = (beforeMs: number, afterMs: number) =>
-  afterMs > beforeMs * REGRESSION_BOUND && afterMs - beforeMs > NOISE_FLOOR_MS;
+type Estimate = { calls: number; meanMs: number; p95EstimateMs: number };
+
+// Pure: the sampling variance of a p95 estimate mean + 1.65σ over n calls:
+// σ²/n from the mean, plus 1.65² × Var(σ̂) ≈ 1.65² (κ−1)σ²/4n from σ itself.
+// κ = 9 (an exponential tail): one slow call in ten triples a window's σ while
+// its mean barely moves, which normal-theory κ = 3 reads as a regression.
+const variance = ({ calls, meanMs, p95EstimateMs }: Estimate) => {
+  const sd = (p95EstimateMs - meanMs) / 1.65;
+  return (sd ** 2 * (1 + 1.65 ** 2 * 2)) / calls;
+};
+
+// Pure: whether a Postgres p95 estimate regressed past item 7's bound, the
+// noise floor and its own sampling error, weighed by both windows' calls.
+const regressed = (before: Estimate, after: Estimate) => {
+  const worse = after.p95EstimateMs - before.p95EstimateMs;
+  return (
+    after.p95EstimateMs > before.p95EstimateMs * REGRESSION_BOUND &&
+    worse > NOISE_FLOOR_MS &&
+    worse > SAMPLING_Z * Math.sqrt(variance(before) + variance(after))
+  );
+};
 
 // Nothing to compare: a catalog-tier proposal names no query, or the window
 // never ran it. Kept, and claims no delta.
@@ -73,7 +96,7 @@ export function judgeApplied(
   const now = after.find((w) => w.fingerprint === target.fingerprint);
   if (!now) return { verdict: "unmeasured", reason: "fingerprint did not run in the window" };
   return {
-    verdict: regressed(target.p95EstimateMs, now.p95EstimateMs) ? "revert" : "keep",
+    verdict: regressed(target, now) ? "revert" : "keep",
     fingerprint: target.fingerprint,
     beforeP95Ms: target.p95EstimateMs,
     afterP95Ms: now.p95EstimateMs,
@@ -101,9 +124,7 @@ function judgeOnTable(
       .sort((x, y) => y.a.calls - x.a.calls);
   const guarded = rerun(guard);
   const ratio = ({ a, b }: (typeof guarded)[number]) => a.p95EstimateMs / b.p95EstimateMs;
-  const worst = guarded
-    .filter((r) => regressed(r.b.p95EstimateMs, r.a.p95EstimateMs))
-    .sort((x, y) => ratio(y) - ratio(x))[0];
+  const worst = guarded.filter((r) => regressed(r.b, r.a)).sort((x, y) => ratio(y) - ratio(x))[0];
   const shown = worst ?? rerun(gain)[0] ?? guarded[0];
   if (!shown) {
     return { verdict: "unmeasured", reason: "no fingerprint of its table ran in both windows" };

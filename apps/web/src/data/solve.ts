@@ -2710,7 +2710,7 @@ export const SOLVE_ENTRIES: SolveEntry[] = [
       "`nlq attach` reads the catalog and proposes an index for every foreign key no index leads with — seconds after attach, no extension needed.",
       "With `pg_stat_statements` on Postgres 16+, it diffs a 24-hour window and plans each hot query with `EXPLAIN (GENERIC_PLAN)`, never executing it.",
       "A selective sequential-scanned filter becomes one `CREATE INDEX CONCURRENTLY` proposal with its `DROP INDEX` inverse; `nlq apply <id>` builds it without blocking writes.",
-      "72 hours later it re-reads that query's counters; a p95 estimate over 10 % (and 0.1 ms) worse runs the inverse; no action from you.",
+      "72 hours later it re-reads that query's counters; a p95 estimate over 10 % worse, beyond its noise, runs the inverse; no action from you.",
     ],
     whatItDoesnt: [
       "No exact p95 — `pg_stat_statements` keeps no percentiles, so nlqdb estimates p95 as mean + 1.65 σ over the window and labels it an estimate everywhere.",
@@ -2832,7 +2832,7 @@ export const SOLVE_ENTRIES: SolveEntry[] = [
       "With `pg_stat_statements` on Postgres 16+, it diffs a 24-hour window and plans each hot query with `EXPLAIN (GENERIC_PLAN)`, never executing it.",
       "A sequential scan whose filter keeps at most 5 % of the table's rows becomes a candidate; an unselective filter is left to its scan.",
       "It orders the key for you: `=` and `= ANY` columns first, one range column last; a filter an index already leads with is skipped.",
-      "`nlq apply <id>` runs `CREATE INDEX CONCURRENTLY`; 72 hours later a p95 estimate over 10 % (and 0.1 ms) worse runs its `DROP INDEX` inverse.",
+      "`nlq apply <id>` runs `CREATE INDEX CONCURRENTLY`; 72 hours later a p95 estimate over 10 % worse, beyond its noise, runs its `DROP INDEX` inverse.",
     ],
     whatItDoesnt: [
       "No `EXPLAIN ANALYZE` — nlqdb never runs your query, so it judges selectivity from the generic plan and, for a range bound by a parameter, the rows each call returned.",

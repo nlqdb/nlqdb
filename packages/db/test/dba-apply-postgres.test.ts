@@ -27,7 +27,7 @@ const proposal = (p95EstimateMs?: number) =>
       tableBytes: 8192,
       ...(p95EstimateMs === undefined
         ? {}
-        : { workload: { fingerprint: "42", calls: 10, meanMs: 1, p95EstimateMs } }),
+        : { workload: { fingerprint: "42", calls: 10, meanMs: p95EstimateMs, p95EstimateMs } }),
     },
   });
 
@@ -36,7 +36,7 @@ const window = (fingerprint: string, p95EstimateMs: number, calls = 10): Fingerp
   query: "SELECT 1",
   calls,
   totalMs: 10,
-  meanMs: 1,
+  meanMs: p95EstimateMs,
   p95EstimateMs,
   rows: 10,
 });
@@ -69,6 +69,26 @@ describe("judgeApplied", () => {
     expect(judgeApplied(proposal(0.036), [window("42", 0.045)]).verdict).toBe("keep");
     expect(judgeApplied(proposal(0.02), [window("42", 0.12)]).verdict).toBe("keep");
     expect(judgeApplied(proposal(0.02), [window("42", 0.121)]).verdict).toBe("revert");
+  });
+
+  it("weighs the slip against its sampling error: one slow call in ten is noise, the same shift over hundreds is not", () => {
+    // The A/A pair `scripts/verify-aa.ts` reverted: a 2 ms scan, 10 calls a
+    // window, its mean 1.80 → 1.92 ms while one slow call tripled σ.
+    const scan = (calls: number, meanMs: number, p95EstimateMs: number) => ({
+      fingerprint: "42",
+      calls,
+      meanMs,
+      p95EstimateMs,
+    });
+    const at = (calls: number) => {
+      const p = proposal(1.973);
+      return judgeApplied(
+        { ...p, evidence: { ...p.evidence, workload: scan(calls, 1.799, 1.973) } },
+        [{ ...window("42", 2.478, calls), meanMs: 1.92 }],
+      ).verdict;
+    };
+    expect(at(10)).toBe("keep");
+    expect(at(300)).toBe("revert");
   });
 
   it("claims no delta without a fingerprint to compare", () => {
@@ -108,7 +128,7 @@ describe("applyProposal", () => {
 const seen = (fingerprint: string, p95EstimateMs: number) => ({
   fingerprint,
   calls: 10,
-  meanMs: 1,
+  meanMs: p95EstimateMs,
   p95EstimateMs,
 });
 
@@ -348,14 +368,14 @@ const retype = (reads: [string, string, number][], writes: [string, string, numb
         fingerprint,
         query,
         calls: 10,
-        meanMs: 1,
+        meanMs: p95EstimateMs,
         p95EstimateMs,
       })),
       writes: writes.map(([fingerprint, query, p95EstimateMs]) => ({
         fingerprint,
         query,
         calls: 10,
-        meanMs: 1,
+        meanMs: p95EstimateMs,
         p95EstimateMs,
       })),
     },
