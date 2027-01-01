@@ -8,11 +8,12 @@ import { type D1QueryInsight, d1RestBatch } from "@nlqdb/db";
 import { afterAll, describe, expect, it } from "vitest";
 import { D1_TARGET, localD1 } from "../../../../packages/db/test/fixtures/local-d1.ts";
 import { listProposals } from "../dba-changes.ts";
-import { OBSERVE_WINDOW_SEC, observeDue } from "../dba-observe.ts";
+import { observeDue } from "../dba-observe.ts";
 import {
   D1_RETENTION_SEC,
   decideProposal,
   isoHour,
+  OBSERVE_WINDOW_SEC,
   VERIFY_WINDOW_SEC,
   verifyDue,
 } from "../dba-verbs.ts";

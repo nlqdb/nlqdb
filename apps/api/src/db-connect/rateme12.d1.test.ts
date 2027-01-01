@@ -28,8 +28,7 @@ import {
 } from "@nlqdb/db";
 import { afterAll, describe, expect, it } from "vitest";
 import { D1_TARGET, localD1 } from "../../../../packages/db/test/fixtures/local-d1.ts";
-import { OBSERVE_WINDOW_SEC } from "../dba-observe.ts";
-import { isoHour } from "../dba-verbs.ts";
+import { isoHour, OBSERVE_WINDOW_SEC } from "../dba-verbs.ts";
 import { connectByoDb } from "./connect.ts";
 import { sqliteD1 } from "./test-sqlite-d1.ts";
 

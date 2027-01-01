@@ -242,8 +242,8 @@ const median = (xs: number[]) => {
 // lift it; rare ones count, weighted by their calls), so statements the enum
 // makes fail together can't pace each other down. With no pace to
 // read (it is the table's only statement, or all of them stopped), only a
-// statement gone entirely counts — the window after (72 h) is never shorter
-// than the observe window. Same text, summed: a client's parameter types
+// statement gone entirely counts — the window after (≥ 24 h, `verifyFailing`)
+// is never shorter than the observe window. Same text, summed: a client's parameter types
 // split one text across queryids.
 function failingStatement(
   column: string,
@@ -471,23 +471,48 @@ export function verifyApplied(
             ? judgeRetyped(proposal, after)
             : judgeApplied(proposal, after);
     span.setAttribute("nlqdb.dba.verdict", v.verdict);
-    if (v.verdict !== "revert") return v;
-    // A verdict, not a throw: the `dba_verify` job would retry a throw hourly
-    // forever, and nothing of nlqdb's is left to undo.
-    const gone = await stillOurs(query, proposal);
-    if (gone) return gone;
-    try {
-      await query(proposal.inverse, []);
-      if (proposal.kind === "retype_column") await revacuum(query, proposal);
-    } catch (err) {
-      const taken = (err as { code?: unknown }).code === "42P07";
-      if (proposal.kind === "drop_index" && !taken) {
-        await clearInvalidIndex(query, proposal).catch(() => {});
-      }
-      throw err;
-    }
-    return v;
+    return v.verdict === "revert" ? revert(query, proposal, v) : v;
   });
+}
+
+// A retype whose statements the enum makes fail breaks the app's requests, so
+// it is not left for the window's end: from the first tick past one observe
+// window (the after window then covers a day's traffic, as the evidence did)
+// a failing statement restores the column. Null: nothing failing yet — the
+// full window judges it.
+export function verifyFailing(
+  query: PostgresQueryFn,
+  proposal: RetypeColumnProposal,
+  after: FingerprintWindow[],
+): Promise<PostgresVerification | null> {
+  return withDbaSpan("db.verify", "verify_failing", proposal.schema, async (span) => {
+    const { reads, writes } = proposal.evidence;
+    const failing = failingStatement(proposal.column, [...reads, ...writes], after);
+    span.setAttribute("nlqdb.dba.verdict", failing ? "revert" : "pending");
+    return failing ? revert(query, proposal, { verdict: "revert", ...failing }) : null;
+  });
+}
+
+async function revert(
+  query: PostgresQueryFn,
+  proposal: Proposal,
+  v: PostgresVerification,
+): Promise<PostgresVerification> {
+  // A verdict, not a throw: the `dba_verify` job would retry a throw hourly
+  // forever, and nothing of nlqdb's is left to undo.
+  const gone = await stillOurs(query, proposal);
+  if (gone) return gone;
+  try {
+    await query(proposal.inverse, []);
+    if (proposal.kind === "retype_column") await revacuum(query, proposal);
+  } catch (err) {
+    const taken = (err as { code?: unknown }).code === "42P07";
+    if (proposal.kind === "drop_index" && !taken) {
+      await clearInvalidIndex(query, proposal).catch(() => {});
+    }
+    throw err;
+  }
+  return v;
 }
 
 // A failed rebuild's leftover: the index under the drop's name, if the catalog
