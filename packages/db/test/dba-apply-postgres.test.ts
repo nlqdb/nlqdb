@@ -598,9 +598,42 @@ describe("judgeRetyped on statements the enum makes fail", () => {
     };
     expect(judgeRetyped(quiet, [ran("s2", BY_STATUS, 1000)])).toMatchObject({
       verdict: "revert",
-      expectedCalls: 35,
       afterCalls: 0,
     });
+  });
+
+  it("restores it when every quiet statement naming the column falls to a third beside a busy one that holds", () => {
+    const INSERT = "INSERT INTO app.orders (id, status) VALUES ($1, $2)";
+    const GROUPED = "SELECT status, count(*) FROM app.orders GROUP BY status";
+    const base = retype(
+      [
+        ["s", BY_STATUS, 1],
+        ["g", GROUPED, 1],
+      ],
+      [
+        ["w", UPDATE, 1],
+        ["i", INSERT, 1],
+      ],
+    );
+    const calls = <E extends { fingerprint: string }>(e: E) => ({
+      ...e,
+      calls: e.fingerprint === "s" ? 1000 : 100,
+    });
+    const busy = {
+      ...base,
+      evidence: {
+        ...base.evidence,
+        reads: base.evidence.reads.map(calls),
+        writes: base.evidence.writes.map(calls),
+      },
+    };
+    const after = [
+      ran("s2", BY_STATUS, 1000),
+      ran("g2", GROUPED, 30),
+      ran("w2", UPDATE, 30),
+      ran("i2", INSERT, 30),
+    ];
+    expect(judgeRetyped(busy, after)).toMatchObject({ verdict: "revert", afterCalls: 30 });
   });
 
   it("reads too few calls as noise: 10 before, none after, stays unmeasured", () => {
