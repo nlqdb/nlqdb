@@ -586,6 +586,206 @@ describe("judgeRetyped on statements the enum makes fail", () => {
   });
 });
 
+// Traffic a retype's verify can't tell from failure unless it judges only
+// statements that can name the column, at a median pace: each case is its
+// table's statements' calls before → after the apply, and whether one fails.
+describe("judgeRetyped's failing-statement corpus", () => {
+  const BY_ID = "SELECT * FROM app.orders WHERE id = $1";
+  const GROUPED = "SELECT status, count(*) FROM app.orders GROUP BY status";
+  const BY_STATUS = "SELECT id FROM app.orders WHERE status = $1";
+  const SHOUTED = 'SELECT id FROM app.orders WHERE "status" = $1';
+  const UPPER = "SELECT id FROM app.orders WHERE STATUS = $1";
+  const UPDATE = "UPDATE app.orders SET status = $1 WHERE id = $2";
+  const TOTAL = "UPDATE app.orders SET total = $1 WHERE id = $2";
+  const PURGE = "DELETE FROM app.orders WHERE created_at < $1";
+  const INSERT_BY_NAME = "INSERT INTO app.orders (id, total) VALUES ($1, $2)";
+  const INSERT_BY_POSITION = "INSERT INTO app.orders VALUES ($1, $2, $3)";
+  const LITERAL = "SELECT id FROM app.orders WHERE note = 'status'";
+  type Case = [
+    name: string,
+    calls: [query: string, before: number, after: number][],
+    fails: boolean,
+  ];
+  const CASES: Case[] = [
+    [
+      "steady traffic",
+      [
+        [BY_ID, 1000, 1000],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the dominant lookup triples",
+      [
+        [BY_ID, 1000, 3000],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the dominant lookup triples, two others",
+      [
+        [BY_ID, 1000, 3000],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "a lookup on id stops (a cache in front)",
+      [
+        [BY_ID, 1000, 0],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the weekday purge job stops over a weekend",
+      [
+        [PURGE, 300, 0],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "a write to another column stops",
+      [
+        [TOTAL, 400, 0],
+        [BY_STATUS, 100, 90],
+        [UPDATE, 100, 110],
+      ],
+      false,
+    ],
+    [
+      "an insert naming other columns stops",
+      [
+        [INSERT_BY_NAME, 200, 0],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "a literal holding the column's name stops",
+      [
+        [LITERAL, 200, 0],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the whole table halves",
+      [
+        [BY_ID, 1000, 500],
+        [GROUPED, 100, 50],
+        [BY_STATUS, 100, 45],
+        [UPDATE, 100, 55],
+      ],
+      false,
+    ],
+    [
+      "a varchar parameter fails",
+      [
+        [BY_ID, 1000, 1000],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "a varchar parameter fails while the dominant lookup drops 10×",
+      [
+        [BY_ID, 1000, 100],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "values outside the set fail: a third of the calls run",
+      [
+        [BY_ID, 1000, 1000],
+        [BY_STATUS, 100, 30],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "two of three statements fail",
+      [
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 0],
+      ],
+      true,
+    ],
+    [
+      "every statement fails",
+      [
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 0],
+      ],
+      true,
+    ],
+    [
+      "an insert by position fails",
+      [
+        [INSERT_BY_POSITION, 200, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "a quoted column fails",
+      [
+        [SHOUTED, 100, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "an unquoted uppercase column fails",
+      [
+        [UPPER, 100, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+  ];
+
+  it.each(CASES)("%s", (_, calls, fails) => {
+    const base = retype([]);
+    const p = {
+      ...base,
+      evidence: {
+        ...base.evidence,
+        reads: calls.map(([query, before], i) => ({
+          fingerprint: `q${i}`,
+          query,
+          calls: before,
+          meanMs: 1,
+          p95EstimateMs: 1,
+        })),
+      },
+    };
+    const after = calls.map(([query, , n], i) => ({ ...window(`a${i}`, 1, n), query }));
+    expect(judgeRetyped(p, after).verdict === "revert").toBe(fails);
+  });
+});
+
 describe("verifyApplied on a retype", () => {
   const GROUPED = "SELECT status, count(*) FROM app.orders GROUP BY status";
   const p = retype([["r", GROUPED, 2]]);

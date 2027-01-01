@@ -115,6 +115,9 @@ follow [`GLOBAL-033`](docs/decisions/GLOBAL-033-resolution-defaults.md)
 - **12-30 (CI):** both are proposed again — the tune's table is 12.5 %
   dead (2,385 of 19,064 rows; it fell under the trigger on 12-26 and
   climbed back), and the drop is unchanged.
+- **01-01 (CI):** the drop is proposed again; the tune is not — autovacuum
+  caught the table up, so no table with rows is ≥ 10 % and ≥ 1,000 dead
+  (it has fallen under and climbed back before).
 - **Ask:** recommended (a) — two kinds, real-DB proof · KPI B on a real DB ·
   small gains; replica scans unseen · stay read-only. The revert covers a
   missed read. Options: (a) allow both, CI applies and judges them; (b) the
