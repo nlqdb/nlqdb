@@ -852,6 +852,16 @@ describe("judgeRetyped's failing-statement corpus", () => {
       false,
     ],
     [
+      "values outside the set fail beside rare statements: a third of the calls run",
+      [
+        [BY_STATUS, 1000, 330],
+        [BY_ID, 15, 15],
+        [UPDATE, 15, 15],
+        [PURGE, 15, 15],
+      ],
+      true,
+    ],
+    [
       "an insert of a parenthesized query fails",
       [
         [INSERT_SELECT, 200, 0],

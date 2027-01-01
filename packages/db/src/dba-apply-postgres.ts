@@ -237,9 +237,10 @@ const median = (xs: number[]) => {
 // is judged (`namesColumn`): another one stopping is traffic. Its calls are
 // expected at its table's pace, the median before → after ratio of its other
 // statements with enough calls to read, so one dominant statement's traffic
-// shift can't swing it — and never below the share of their calls that
-// held (each capped at its before, so a rise can't lift it), so statements
-// the enum makes fail together can't pace each other down. With no pace to
+// shift can't swing it — and never below the share of all its other
+// statements' calls that held (each capped at its before, so a rise can't
+// lift it; rare ones count, weighted by their calls), so statements the enum
+// makes fail together can't pace each other down. With no pace to
 // read (it is the table's only statement, or all of them stopped), only a
 // statement gone entirely counts — the window after (72 h) is never shorter
 // than the observe window. Same text, summed: a client's parameter types
@@ -271,14 +272,14 @@ function failingStatement(
   let worst: { fingerprint: string; expectedCalls: number; afterCalls: number } | null = null;
   for (const t of all) {
     if (!t.named) continue;
-    const others = all.filter((o) => o !== t && o.before >= MIN_EXPECTED_CALLS);
+    const others = all.filter((o) => o !== t && o.before > 0);
+    const read = others.filter((o) => o.before >= MIN_EXPECTED_CALLS);
+    const before = others.reduce((n, o) => n + o.before, 0);
     const held = others.reduce((n, o) => n + Math.min(o.after, o.before), 0);
-    const pace = others.length
-      ? Math.max(
-          median(others.map((o) => o.after / o.before)),
-          held / others.reduce((n, o) => n + o.before, 0),
-        )
-      : 0;
+    const pace = Math.max(
+      read.length ? median(read.map((o) => o.after / o.before)) : 0,
+      before ? held / before : 0,
+    );
     const expectedCalls = pace > 0 ? t.before * pace : t.before;
     if (expectedCalls < MIN_EXPECTED_CALLS) continue;
     const fails = pace > 0 ? t.after < expectedCalls * FAILING_SHARE : t.after === 0;
