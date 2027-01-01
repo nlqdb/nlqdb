@@ -198,9 +198,11 @@ const FAILING_SHARE = 0.5;
 // its text names the column (quoted exactly, or unquoted as Postgres folds
 // it), or it writes every column by position (`INSERT` with no column list,
 // `MERGE … THEN INSERT` with none, `COPY … FROM`). A name with uppercase can
-// only be named quoted; a non-ASCII one, whose folding this doesn't model,
-// counts as named. A quoted name is kept whole, so a `'` inside one can't
-// open a literal that hides the column.
+// only be named quoted; one with any other character outside `[A-Za-z0-9_$]`
+// (non-ASCII, whose folding this doesn't model, included) counts as named. A
+// quoted name is kept whole, so a `'` inside one can't open a literal that
+// hides the column. A parenthesized query after the table (`INSERT INTO t
+// (SELECT …)`) is no column list.
 function namesColumn(query: string, column: string): boolean {
   const text = statementKey(query).replace(
     /("(?:[^"]|"")*")|'(?:[^']|'')*'/g,
@@ -216,7 +218,7 @@ function namesColumn(query: string, column: string): boolean {
 const NAME = `(?:"(?:[^"]|"")*"|[\\w$]+)`;
 const QUALIFIED = `${NAME}(?:\\.${NAME})*`;
 const WRITES_BY_POSITION = new RegExp(
-  `\\binsert into ${QUALIFIED}(?: as ${NAME})? (?!\\(|as )|\\bthen insert (?!\\()|\\bcopy ${QUALIFIED} from\\b`,
+  `\\binsert into ${QUALIFIED}(?: as ${NAME})?(?![\\w$."])(?! ?\\((?! ?(?:select|with|values|table)\\b)| as )|\\bthen insert (?!\\()|\\bcopy ${QUALIFIED} from\\b`,
   "i",
 );
 

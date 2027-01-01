@@ -603,6 +603,7 @@ describe("judgeRetyped's failing-statement corpus", () => {
   const LITERAL = "SELECT id FROM app.orders WHERE note = 'status'";
   const QUOTE_IN_NAME = `SELECT "o'k" FROM app.orders WHERE status = $1 AND "x'y" = $2`;
   const INSERT_ALIASED = "INSERT INTO app.orders AS o (id, total) VALUES ($1, $2)";
+  const INSERT_SELECT = "INSERT INTO app.orders (SELECT * FROM app.staged_orders)";
   type Case = [
     name: string,
     calls: [query: string, before: number, after: number][],
@@ -793,6 +794,15 @@ describe("judgeRetyped's failing-statement corpus", () => {
         [UPDATE, 100, 100],
       ],
       false,
+    ],
+    [
+      "an insert of a parenthesized query fails",
+      [
+        [INSERT_SELECT, 200, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
     ],
   ];
 
