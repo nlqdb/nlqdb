@@ -580,9 +580,315 @@ describe("judgeRetyped on statements the enum makes fail", () => {
     });
   });
 
+  it("restores it when two quiet statements fail beside a busy one: the failing pair can't pace each other down", () => {
+    const base = retype(
+      [["s", BY_STATUS, 1]],
+      [
+        ["w", UPDATE, 1],
+        ["i", "INSERT INTO app.orders (id, status) VALUES ($1, $2)", 1],
+      ],
+    );
+    const quiet = {
+      ...base,
+      evidence: {
+        ...base.evidence,
+        reads: base.evidence.reads.map((e) => ({ ...e, calls: 1000 })),
+        writes: base.evidence.writes.map((e) => ({ ...e, calls: 35 })),
+      },
+    };
+    expect(judgeRetyped(quiet, [ran("s2", BY_STATUS, 1000)])).toMatchObject({
+      verdict: "revert",
+      afterCalls: 0,
+    });
+  });
+
+  it("restores it when every quiet statement naming the column falls to a third beside a busy one that holds", () => {
+    const INSERT = "INSERT INTO app.orders (id, status) VALUES ($1, $2)";
+    const GROUPED = "SELECT status, count(*) FROM app.orders GROUP BY status";
+    const base = retype(
+      [
+        ["s", BY_STATUS, 1],
+        ["g", GROUPED, 1],
+      ],
+      [
+        ["w", UPDATE, 1],
+        ["i", INSERT, 1],
+      ],
+    );
+    const calls = <E extends { fingerprint: string }>(e: E) => ({
+      ...e,
+      calls: e.fingerprint === "s" ? 1000 : 100,
+    });
+    const busy = {
+      ...base,
+      evidence: {
+        ...base.evidence,
+        reads: base.evidence.reads.map(calls),
+        writes: base.evidence.writes.map(calls),
+      },
+    };
+    const after = [
+      ran("s2", BY_STATUS, 1000),
+      ran("g2", GROUPED, 30),
+      ran("w2", UPDATE, 30),
+      ran("i2", INSERT, 30),
+    ];
+    expect(judgeRetyped(busy, after)).toMatchObject({ verdict: "revert", afterCalls: 30 });
+  });
+
   it("reads too few calls as noise: 10 before, none after, stays unmeasured", () => {
     const few = retype([["r", GROUPED, 18]]);
     expect(judgeRetyped(few, []).verdict).toBe("unmeasured");
+  });
+});
+
+// Traffic a retype's verify can't tell from failure unless it judges only
+// statements that can name the column, at a median pace: each case is its
+// table's statements' calls before → after the apply, and whether one fails.
+describe("judgeRetyped's failing-statement corpus", () => {
+  const BY_ID = "SELECT * FROM app.orders WHERE id = $1";
+  const GROUPED = "SELECT status, count(*) FROM app.orders GROUP BY status";
+  const BY_STATUS = "SELECT id FROM app.orders WHERE status = $1";
+  const SHOUTED = 'SELECT id FROM app.orders WHERE "status" = $1';
+  const UPPER = "SELECT id FROM app.orders WHERE STATUS = $1";
+  const UPDATE = "UPDATE app.orders SET status = $1 WHERE id = $2";
+  const TOTAL = "UPDATE app.orders SET total = $1 WHERE id = $2";
+  const PURGE = "DELETE FROM app.orders WHERE created_at < $1";
+  const INSERT_BY_NAME = "INSERT INTO app.orders (id, total) VALUES ($1, $2)";
+  const INSERT_BY_POSITION = "INSERT INTO app.orders VALUES ($1, $2, $3)";
+  const LITERAL = "SELECT id FROM app.orders WHERE note = 'status'";
+  const QUOTE_IN_NAME = `SELECT "o'k" FROM app.orders WHERE status = $1 AND "x'y" = $2`;
+  const INSERT_ALIASED = "INSERT INTO app.orders AS o (id, total) VALUES ($1, $2)";
+  const INSERT_SELECT = "INSERT INTO app.orders (SELECT * FROM app.staged_orders)";
+  type Case = [
+    name: string,
+    calls: [query: string, before: number, after: number][],
+    fails: boolean,
+  ];
+  const CASES: Case[] = [
+    [
+      "steady traffic",
+      [
+        [BY_ID, 1000, 1000],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the dominant lookup triples",
+      [
+        [BY_ID, 1000, 3000],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the dominant lookup triples, two others",
+      [
+        [BY_ID, 1000, 3000],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "a lookup on id stops (a cache in front)",
+      [
+        [BY_ID, 1000, 0],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the weekday purge job stops over a weekend",
+      [
+        [PURGE, 300, 0],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "a write to another column stops",
+      [
+        [TOTAL, 400, 0],
+        [BY_STATUS, 100, 90],
+        [UPDATE, 100, 110],
+      ],
+      false,
+    ],
+    [
+      "an insert naming other columns stops",
+      [
+        [INSERT_BY_NAME, 200, 0],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "a literal holding the column's name stops",
+      [
+        [LITERAL, 200, 0],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the whole table halves",
+      [
+        [BY_ID, 1000, 500],
+        [GROUPED, 100, 50],
+        [BY_STATUS, 100, 45],
+        [UPDATE, 100, 55],
+      ],
+      false,
+    ],
+    [
+      "a varchar parameter fails",
+      [
+        [BY_ID, 1000, 1000],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "a varchar parameter fails while the dominant lookup drops 10×",
+      [
+        [BY_ID, 1000, 100],
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "values outside the set fail: a third of the calls run",
+      [
+        [BY_ID, 1000, 1000],
+        [BY_STATUS, 100, 30],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "two of three statements fail",
+      [
+        [GROUPED, 100, 100],
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 0],
+      ],
+      true,
+    ],
+    [
+      "every statement fails",
+      [
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 0],
+      ],
+      true,
+    ],
+    [
+      "an insert by position fails",
+      [
+        [INSERT_BY_POSITION, 200, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "a quoted column fails",
+      [
+        [SHOUTED, 100, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "an unquoted uppercase column fails",
+      [
+        [UPPER, 100, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "every statement naming the column falls to a third",
+      [
+        [BY_ID, 1000, 1000],
+        [GROUPED, 100, 30],
+        [BY_STATUS, 100, 30],
+        [UPDATE, 100, 30],
+      ],
+      true,
+    ],
+    [
+      "a column beside a quoted name holding a quote fails",
+      [
+        [QUOTE_IN_NAME, 100, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "an aliased insert naming other columns stops",
+      [
+        [INSERT_ALIASED, 200, 0],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "values outside the set fail beside rare statements: a third of the calls run",
+      [
+        [BY_STATUS, 1000, 330],
+        [BY_ID, 15, 15],
+        [UPDATE, 15, 15],
+        [PURGE, 15, 15],
+      ],
+      true,
+    ],
+    [
+      "an insert of a parenthesized query fails",
+      [
+        [INSERT_SELECT, 200, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+  ];
+
+  it.each(CASES)("%s", (_, calls, fails) => {
+    const base = retype([]);
+    const p = {
+      ...base,
+      evidence: {
+        ...base.evidence,
+        reads: calls.map(([query, before], i) => ({
+          fingerprint: `q${i}`,
+          query,
+          calls: before,
+          meanMs: 1,
+          p95EstimateMs: 1,
+        })),
+      },
+    };
+    const after = calls.map(([query, , n], i) => ({ ...window(`a${i}`, 1, n), query }));
+    expect(judgeRetyped(p, after).verdict === "revert").toBe(fails);
   });
 });
 

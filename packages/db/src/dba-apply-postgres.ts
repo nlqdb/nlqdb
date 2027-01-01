@@ -168,7 +168,7 @@ export function judgeRetyped(
   after: FingerprintWindow[],
 ): PostgresVerification {
   const { reads, writes } = proposal.evidence;
-  const failing = failingStatement([...reads, ...writes], after);
+  const failing = failingStatement(proposal.column, [...reads, ...writes], after);
   if (failing) return { verdict: "revert", ...failing };
   const before = new Map([...reads, ...writes].map((e) => [statementKey(e.query), e.fingerprint]));
   const matched = after.map((w) => ({
@@ -194,24 +194,74 @@ const MIN_EXPECTED_CALLS = 20;
 // A statement making less than this share of its expected calls is failing.
 const FAILING_SHARE = 0.5;
 
+// Pure: whether a statement can name `column`, so the enum can make it fail:
+// its text names the column (quoted exactly, or unquoted as Postgres folds
+// it), or it writes every column by position (`INSERT` with no column list,
+// `MERGE … THEN INSERT` with none, `COPY … FROM`). A name with uppercase can
+// only be named quoted; one with any other character outside `[A-Za-z0-9_$]`
+// (non-ASCII, whose folding this doesn't model, included) counts as named. A
+// quoted name is kept whole, so a `'` inside one can't open a literal that
+// hides the column. A parenthesized query after the table (`INSERT INTO t
+// (SELECT …)`) is no column list.
+function namesColumn(query: string, column: string): boolean {
+  const text = statementKey(query).replace(
+    /("(?:[^"]|"")*")|'(?:[^']|'')*'/g,
+    (m, quoted) => quoted ?? "''",
+  );
+  if (text.includes(`"${column.replaceAll('"', '""')}"`)) return true;
+  if (WRITES_BY_POSITION.test(text)) return true;
+  if (!/^[a-z_][a-z0-9_$]*$/.test(column)) return !/^[\w$]+$/.test(column);
+  const word = `(?:^|[^\\w$"])${column.replaceAll("$", "\\$")}(?:$|[^\\w$"])`;
+  return new RegExp(word, "i").test(text);
+}
+
+const NAME = `(?:"(?:[^"]|"")*"|[\\w$]+)`;
+const QUALIFIED = `${NAME}(?:\\.${NAME})*`;
+const WRITES_BY_POSITION = new RegExp(
+  `\\binsert into ${QUALIFIED}(?: as ${NAME})?(?![\\w$."])(?! ?\\((?! ?(?:select|with|values|table)\\b)| as )|\\bthen insert (?!\\()|\\bcopy ${QUALIFIED} from\\b`,
+  "i",
+);
+
+// Pure: the middle value (the mean of the two middle ones for an even count).
+const median = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? (s[m] as number) : ((s[m - 1] as number) + (s[m] as number)) / 2;
+};
+
 // Pure: the statement on the retyped table whose calls now fail, or null. A failed
 // statement leaves no `pg_stat_statements` row, so the enum's failures — a
 // value outside the set, a string a client sends typed as varchar (JDBC's
 // default; there is no `enum = varchar` operator) — show only as calls
-// missing from the window after. Each statement's calls are expected at the
-// pace of its table's other statements, before → after; with none of those
-// still running (it is the table's only statement, or all of them stopped)
-// there is no pace to read, so only a statement gone entirely counts — the
-// window after (72 h) is never shorter than the observe window. Same text,
-// summed: a client's parameter types split one text across queryids.
+// missing from the window after. Only a statement that can name the column
+// is judged (`namesColumn`): another one stopping is traffic. Its calls are
+// expected at its table's pace, the median before → after ratio of its other
+// statements with enough calls to read, so one dominant statement's traffic
+// shift can't swing it — and never below the share of all its other
+// statements' calls that held (each capped at its before, so a rise can't
+// lift it; rare ones count, weighted by their calls), so statements the enum
+// makes fail together can't pace each other down. With no pace to
+// read (it is the table's only statement, or all of them stopped), only a
+// statement gone entirely counts — the window after (72 h) is never shorter
+// than the observe window. Same text, summed: a client's parameter types
+// split one text across queryids.
 function failingStatement(
+  column: string,
   guard: TextedEvidence[],
   after: FingerprintWindow[],
 ): { fingerprint: string; expectedCalls: number; afterCalls: number } | null {
-  const texts = new Map<string, { fingerprint: string; before: number; after: number }>();
+  const texts = new Map<
+    string,
+    { fingerprint: string; named: boolean; before: number; after: number }
+  >();
   for (const e of guard) {
     const key = statementKey(e.query);
-    const t = texts.get(key) ?? { fingerprint: e.fingerprint, before: 0, after: 0 };
+    const t = texts.get(key) ?? {
+      fingerprint: e.fingerprint,
+      named: namesColumn(e.query, column),
+      before: 0,
+      after: 0,
+    };
     texts.set(key, { ...t, before: t.before + e.calls });
   }
   for (const w of after) {
@@ -219,16 +269,20 @@ function failingStatement(
     if (t) t.after += w.calls;
   }
   const all = [...texts.values()];
-  const totalBefore = all.reduce((n, t) => n + t.before, 0);
-  const totalAfter = all.reduce((n, t) => n + t.after, 0);
   let worst: { fingerprint: string; expectedCalls: number; afterCalls: number } | null = null;
   for (const t of all) {
-    const othersBefore = totalBefore - t.before;
-    const othersAfter = totalAfter - t.after;
-    const paced = othersBefore > 0 && othersAfter > 0;
-    const expectedCalls = paced ? (t.before * othersAfter) / othersBefore : t.before;
+    if (!t.named) continue;
+    const others = all.filter((o) => o !== t && o.before > 0);
+    const read = others.filter((o) => o.before >= MIN_EXPECTED_CALLS);
+    const before = others.reduce((n, o) => n + o.before, 0);
+    const held = others.reduce((n, o) => n + Math.min(o.after, o.before), 0);
+    const pace = Math.max(
+      read.length ? median(read.map((o) => o.after / o.before)) : 0,
+      before ? held / before : 0,
+    );
+    const expectedCalls = pace > 0 ? t.before * pace : t.before;
     if (expectedCalls < MIN_EXPECTED_CALLS) continue;
-    const fails = paced ? t.after < expectedCalls * FAILING_SHARE : t.after === 0;
+    const fails = pace > 0 ? t.after < expectedCalls * FAILING_SHARE : t.after === 0;
     if (!fails) continue;
     const share = t.after / expectedCalls;
     if (!worst || share < worst.afterCalls / worst.expectedCalls) {
