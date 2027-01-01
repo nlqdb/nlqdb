@@ -580,6 +580,29 @@ describe("judgeRetyped on statements the enum makes fail", () => {
     });
   });
 
+  it("restores it when two quiet statements fail beside a busy one: the failing pair can't pace each other down", () => {
+    const base = retype(
+      [["s", BY_STATUS, 1]],
+      [
+        ["w", UPDATE, 1],
+        ["i", "INSERT INTO app.orders (id, status) VALUES ($1, $2)", 1],
+      ],
+    );
+    const quiet = {
+      ...base,
+      evidence: {
+        ...base.evidence,
+        reads: base.evidence.reads.map((e) => ({ ...e, calls: 1000 })),
+        writes: base.evidence.writes.map((e) => ({ ...e, calls: 35 })),
+      },
+    };
+    expect(judgeRetyped(quiet, [ran("s2", BY_STATUS, 1000)])).toMatchObject({
+      verdict: "revert",
+      expectedCalls: 35,
+      afterCalls: 0,
+    });
+  });
+
   it("reads too few calls as noise: 10 before, none after, stays unmeasured", () => {
     const few = retype([["r", GROUPED, 18]]);
     expect(judgeRetyped(few, []).verdict).toBe("unmeasured");

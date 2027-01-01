@@ -238,11 +238,12 @@ const median = (xs: number[]) => {
 // expected at its table's pace, the median before → after ratio of its other
 // statements with enough calls to read, so one dominant statement's traffic
 // shift can't swing it — and never below the median of those that can't
-// name the column (at most 1, so their rise can't lift it), so statements
-// the enum makes fail together can't pace each other down. With that pace
-// at 0 or none to read (it is the table's only statement, or most of them
-// stopped), only a statement gone entirely counts — the window after (72 h)
-// is never shorter than the observe window. Same text, summed: a client's
+// name the column (at most 1, so their rise can't lift it), and one naming it
+// gone entirely doesn't pace, so statements the enum makes fail together
+// can't pace each other down. With that pace at 0 or none to read (it is the
+// table's only statement, or most of them stopped), only a statement gone
+// entirely counts — the window after (72 h) is never shorter than the
+// observe window. Same text, summed: a client's
 // parameter types split one text across queryids.
 function failingStatement(
   column: string,
@@ -271,7 +272,9 @@ function failingStatement(
   let worst: { fingerprint: string; expectedCalls: number; afterCalls: number } | null = null;
   for (const t of all) {
     if (!t.named) continue;
-    const others = all.filter((o) => o !== t && o.before >= MIN_EXPECTED_CALLS);
+    const others = all.filter(
+      (o) => o !== t && o.before >= MIN_EXPECTED_CALLS && !(o.named && o.after === 0),
+    );
     const unnamed = others.filter((o) => !o.named);
     const pace = Math.max(
       others.length ? median(others.map((o) => o.after / o.before)) : 0,
