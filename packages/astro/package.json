@@ -21,7 +21,7 @@
   },
   "devDependencies": {
     "@nlqdb/elements": "workspace:*",
-    "astro": "^7.5.3",
+    "astro": "^7.5.5",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   }
