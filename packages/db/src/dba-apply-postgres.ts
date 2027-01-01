@@ -196,11 +196,16 @@ const FAILING_SHARE = 0.5;
 
 // Pure: whether a statement can name `column`, so the enum can make it fail:
 // its text names the column (quoted exactly, or unquoted as Postgres folds
-// it), or it writes every column by position (`INSERT … VALUES` with no
-// column list, `COPY … FROM`). A name with uppercase can only be named
-// quoted; a non-ASCII one, whose folding this doesn't model, counts as named.
+// it), or it writes every column by position (`INSERT` with no column list,
+// `MERGE … THEN INSERT` with none, `COPY … FROM`). A name with uppercase can
+// only be named quoted; a non-ASCII one, whose folding this doesn't model,
+// counts as named. A quoted name is kept whole, so a `'` inside one can't
+// open a literal that hides the column.
 function namesColumn(query: string, column: string): boolean {
-  const text = statementKey(query).replace(/'(?:[^']|'')*'/g, "''");
+  const text = statementKey(query).replace(
+    /("(?:[^"]|"")*")|'(?:[^']|'')*'/g,
+    (m, quoted) => quoted ?? "''",
+  );
   if (text.includes(`"${column.replaceAll('"', '""')}"`)) return true;
   if (WRITES_BY_POSITION.test(text)) return true;
   if (!/^[a-z_][a-z0-9_$]*$/.test(column)) return !/^[\w$]+$/.test(column);
@@ -211,7 +216,7 @@ function namesColumn(query: string, column: string): boolean {
 const NAME = `(?:"(?:[^"]|"")*"|[\\w$]+)`;
 const QUALIFIED = `${NAME}(?:\\.${NAME})*`;
 const WRITES_BY_POSITION = new RegExp(
-  `\\binsert into ${QUALIFIED}(?: as ${NAME})? (?!\\()|\\bthen insert (?!\\()|\\bcopy ${QUALIFIED} from\\b`,
+  `\\binsert into ${QUALIFIED}(?: as ${NAME})? (?!\\(|as )|\\bthen insert (?!\\()|\\bcopy ${QUALIFIED} from\\b`,
   "i",
 );
 
@@ -230,11 +235,13 @@ const median = (xs: number[]) => {
 // is judged (`namesColumn`): another one stopping is traffic. Its calls are
 // expected at its table's pace, the median before → after ratio of its other
 // statements with enough calls to read, so one dominant statement's traffic
-// shift can't swing it; with that pace at 0 or none to read (it is the
-// table's only statement, or most of them stopped), only a statement gone
-// entirely counts — the window after (72 h) is never shorter than the
-// observe window. Same text, summed: a client's parameter types split one
-// text across queryids.
+// shift can't swing it — and never below the median of those that can't
+// name the column (at most 1, so their rise can't lift it), so statements
+// the enum makes fail together can't pace each other down. With that pace
+// at 0 or none to read (it is the table's only statement, or most of them
+// stopped), only a statement gone entirely counts — the window after (72 h)
+// is never shorter than the observe window. Same text, summed: a client's
+// parameter types split one text across queryids.
 function failingStatement(
   column: string,
   guard: TextedEvidence[],
@@ -263,7 +270,11 @@ function failingStatement(
   for (const t of all) {
     if (!t.named) continue;
     const others = all.filter((o) => o !== t && o.before >= MIN_EXPECTED_CALLS);
-    const pace = others.length ? median(others.map((o) => o.after / o.before)) : 0;
+    const unnamed = others.filter((o) => !o.named);
+    const pace = Math.max(
+      others.length ? median(others.map((o) => o.after / o.before)) : 0,
+      unnamed.length ? Math.min(1, median(unnamed.map((o) => o.after / o.before))) : 0,
+    );
     const expectedCalls = pace > 0 ? t.before * pace : t.before;
     if (expectedCalls < MIN_EXPECTED_CALLS) continue;
     const fails = pace > 0 ? t.after < expectedCalls * FAILING_SHARE : t.after === 0;

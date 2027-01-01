@@ -601,6 +601,8 @@ describe("judgeRetyped's failing-statement corpus", () => {
   const INSERT_BY_NAME = "INSERT INTO app.orders (id, total) VALUES ($1, $2)";
   const INSERT_BY_POSITION = "INSERT INTO app.orders VALUES ($1, $2, $3)";
   const LITERAL = "SELECT id FROM app.orders WHERE note = 'status'";
+  const QUOTE_IN_NAME = `SELECT "o'k" FROM app.orders WHERE status = $1 AND "x'y" = $2`;
+  const INSERT_ALIASED = "INSERT INTO app.orders AS o (id, total) VALUES ($1, $2)";
   type Case = [
     name: string,
     calls: [query: string, before: number, after: number][],
@@ -763,6 +765,34 @@ describe("judgeRetyped's failing-statement corpus", () => {
         [UPDATE, 100, 100],
       ],
       true,
+    ],
+    [
+      "every statement naming the column falls to a third",
+      [
+        [BY_ID, 1000, 1000],
+        [GROUPED, 100, 30],
+        [BY_STATUS, 100, 30],
+        [UPDATE, 100, 30],
+      ],
+      true,
+    ],
+    [
+      "a column beside a quoted name holding a quote fails",
+      [
+        [QUOTE_IN_NAME, 100, 0],
+        [GROUPED, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "an aliased insert naming other columns stops",
+      [
+        [INSERT_ALIASED, 200, 0],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
     ],
   ];
 
