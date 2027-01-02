@@ -279,5 +279,9 @@ describe("observeClosedTextColumns past the heaviest statements", () => {
     // Judged on the 20 heaviest alone, as before, it was kept.
     const unwatched = { ...p, evidence: { ...p.evidence, watched: [] } };
     expect(judgeRetyped(unwatched, after).verdict).not.toBe("revert");
+    // A row stored before `watched` existed is judged the same way.
+    const { watched: _, ...stored } = p.evidence;
+    const old = { ...p, evidence: stored } as typeof p;
+    expect(judgeRetyped(old, after).verdict).not.toBe("revert");
   });
 });

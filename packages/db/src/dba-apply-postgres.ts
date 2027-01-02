@@ -167,7 +167,8 @@ export function judgeRetyped(
   proposal: RetypeColumnProposal,
   after: FingerprintWindow[],
 ): PostgresVerification {
-  const { reads, writes, watched } = proposal.evidence;
+  // A row stored before run 379 carries no `watched`.
+  const { reads, writes, watched = [] } = proposal.evidence;
   const failing = failingStatement(proposal.column, [...reads, ...writes, ...watched], after);
   if (failing) return { verdict: "revert", ...failing };
   const before = new Map([...reads, ...writes].map((e) => [statementKey(e.query), e.fingerprint]));
@@ -486,7 +487,7 @@ export function verifyFailing(
   after: FingerprintWindow[],
 ): Promise<PostgresVerification | null> {
   return withDbaSpan("db.verify", "verify_failing", proposal.schema, async (span) => {
-    const { reads, writes, watched } = proposal.evidence;
+    const { reads, writes, watched = [] } = proposal.evidence;
     const failing = failingStatement(proposal.column, [...reads, ...writes, ...watched], after);
     span.setAttribute("nlqdb.dba.verdict", failing ? "revert" : "pending");
     return failing ? revert(query, proposal, { verdict: "revert", ...failing }) : null;
