@@ -139,6 +139,9 @@ export type RetypeColumnProposal = {
     avgWidth: number;
     reads: TextedEvidence[];
     writes: TextedEvidence[];
+    // The statements past the heaviest reads and writes that can name the
+    // column: too light to judge the p95 on, but the enum can make them fail.
+    watched: TextedEvidence[];
   };
 };
 

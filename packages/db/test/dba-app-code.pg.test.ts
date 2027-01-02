@@ -249,7 +249,14 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
       },
       columnDefault: null,
       reason: "test",
-      evidence: { rowEstimate: 5000, tableBytes: 0, avgWidth: 17, reads: [], writes: [] },
+      evidence: {
+        rowEstimate: 5000,
+        tableBytes: 0,
+        avgWidth: 17,
+        reads: [],
+        writes: [],
+        watched: [],
+      },
     });
     await expect(applyProposal(conn.query, retype)).rejects.toThrow(
       /holds code outside pg_catalog/,
@@ -334,7 +341,14 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
         },
         columnDefault: null,
         reason: "test",
-        evidence: { rowEstimate: 1000, tableBytes: 0, avgWidth: 17, reads: [], writes: [] },
+        evidence: {
+          rowEstimate: 1000,
+          tableBytes: 0,
+          avgWidth: 17,
+          reads: [],
+          writes: [],
+          watched: [],
+        },
       });
     await expect(applyProposal(conn.query, retype("code_tags"))).rejects.toThrow(
       /holds code outside pg_catalog/,
@@ -366,7 +380,14 @@ describe.skipIf(!url)("the DBA loop never runs the app's functions as its role",
         },
         columnDefault: null,
         reason: "test",
-        evidence: { rowEstimate: 1000, tableBytes: 0, avgWidth: 17, reads: [], writes: [] },
+        evidence: {
+          rowEstimate: 1000,
+          tableBytes: 0,
+          avgWidth: 17,
+          reads: [],
+          writes: [],
+          watched: [],
+        },
       });
     const trap = `SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS n FROM ${APP}.trap`;
     const rolledBack = (setup: string, table: string) =>

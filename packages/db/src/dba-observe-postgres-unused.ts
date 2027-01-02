@@ -99,6 +99,10 @@ export function snapshotIndexScans(
 // Each table's fingerprints are kept in a proposal for verify; past this
 // many per side, the heaviest stay — a bound on the ledger row.
 const MAX_EVIDENCE = 20;
+// Past those, the statements a change must keep watching (`watch`), heaviest
+// first up to this many — a looser bound, as only a change that can break a
+// statement outright watches any.
+const MAX_WATCHED = 100;
 // Statements are classified by their first keyword, past any leading comment
 // (an ORM's or tracer's tag) or parenthesis: `pg_stat_statements` keeps both.
 const LEAD = String.raw`^(?:\s|\(|--[^\n]*|\/\*[\s\S]*?\*\/)*`;
@@ -119,19 +123,31 @@ const evidence = (w: FingerprintWindow): WorkloadEvidence => ({
 
 // The app's reads and writes of `table` in the window, heaviest first as the
 // window lists them — what a table-level change's verify re-reads. `writeCalls`
-// counts every write, not only the kept ones.
+// counts every write, not only the kept ones. `watched`: the statements past
+// the heaviest that `watch` keeps, so a light one the change can break is
+// still re-read.
 export function tableFingerprints(
   window: FingerprintWindow[],
   table: string,
-): { reads: WorkloadEvidence[]; writes: WorkloadEvidence[]; writeCalls: number } {
+  watch: (query: string) => boolean = () => false,
+): {
+  reads: WorkloadEvidence[];
+  writes: WorkloadEvidence[];
+  watched: WorkloadEvidence[];
+  writeCalls: number;
+} {
   const onTable = window.filter(
     (w) => !CATALOG.test(w.query) && namedRelations(w.query).includes(table),
   );
   const writes = onTable.filter((w) => WRITE.test(w.query));
   const reads = onTable.filter((w) => READ.test(w.query));
+  const rest = [...reads.slice(MAX_EVIDENCE), ...writes.slice(MAX_EVIDENCE)]
+    .filter((w) => watch(w.query))
+    .sort((x, y) => y.totalMs - x.totalMs);
   return {
     reads: reads.slice(0, MAX_EVIDENCE).map(evidence),
     writes: writes.slice(0, MAX_EVIDENCE).map(evidence),
+    watched: rest.slice(0, MAX_WATCHED).map(evidence),
     writeCalls: writes.reduce((n, w) => n + w.calls, 0),
   };
 }

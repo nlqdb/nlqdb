@@ -40,6 +40,7 @@
 // verify, judging p95s, sees neither.
 
 import { vettedCodeOnly } from "./dba-app-code.ts";
+import { namesColumn } from "./dba-apply-postgres.ts";
 import { tableFingerprints } from "./dba-observe-postgres-unused.ts";
 import { type FingerprintWindow, namedRelations } from "./dba-observe-postgres-workload.ts";
 import {
@@ -392,7 +393,7 @@ export function observeClosedTextColumns(
       const expr = r["default_expr"] == null ? null : String(r["default_expr"]);
       const label = expr === null ? null : defaultLabel(expr);
       if (expr !== null && (label === null || !parsed.includes(label))) continue;
-      const fingerprints = tableFingerprints(window, table);
+      const fingerprints = tableFingerprints(window, table, (q) => namesColumn(q, column));
       if (fingerprints.reads.length === 0) continue;
       const sorted = await query(COLLATED_SQL, [JSON.stringify(parsed)]);
       const labels = sorted.rows.map((l) => String(l["l"]));
@@ -400,6 +401,7 @@ export function observeClosedTextColumns(
       if (!(await judgeEnumRetype(query, target, window)).safe) continue;
       const reads = fingerprints.reads.map(texted);
       const writes = fingerprints.writes.map(texted);
+      const watched = fingerprints.watched.map(texted);
       const avgWidth = Number(r["avg_width"]);
       const rowEstimate = Number(r["row_estimate"]);
       const tableBytes = Number(r["table_bytes"]);
@@ -413,7 +415,7 @@ export function observeClosedTextColumns(
           check: { name: String(r["check_name"]), def: String(r["check_def"]) },
           columnDefault: expr === null || label === null ? null : { expr, label },
           reason: `${table}.${column} holds one of the ${labels.length} values its CHECK allows, ${avgWidth} bytes a row as text; an enum of the same values stores 4, so ${table} (${kB(tableBytes)} kB) sheds about ${kB(Math.max(0, avgWidth - 4) * rowEstimate)} kB and its reads scan less. The retype rewrites ${table} under a lock that holds its other queries for its duration. After it, a value outside the set fails instead of matching nothing, and so does every comparison from a client that sends its strings typed as varchar (JDBC's default); verify restores the column when one of its statements stops running at its table's pace.`,
-          evidence: { rowEstimate, tableBytes, avgWidth, reads, writes },
+          evidence: { rowEstimate, tableBytes, avgWidth, reads, writes, watched },
         }),
       );
     }

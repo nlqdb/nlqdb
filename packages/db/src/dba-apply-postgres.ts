@@ -167,8 +167,8 @@ export function judgeRetyped(
   proposal: RetypeColumnProposal,
   after: FingerprintWindow[],
 ): PostgresVerification {
-  const { reads, writes } = proposal.evidence;
-  const failing = failingStatement(proposal.column, [...reads, ...writes], after);
+  const { reads, writes, watched } = proposal.evidence;
+  const failing = failingStatement(proposal.column, [...reads, ...writes, ...watched], after);
   if (failing) return { verdict: "revert", ...failing };
   const before = new Map([...reads, ...writes].map((e) => [statementKey(e.query), e.fingerprint]));
   const matched = after.map((w) => ({
@@ -203,7 +203,7 @@ const FAILING_SHARE = 0.5;
 // quoted name is kept whole, so a `'` inside one can't open a literal that
 // hides the column. A parenthesized query after the table (`INSERT INTO t
 // (SELECT …)`) is no column list.
-function namesColumn(query: string, column: string): boolean {
+export function namesColumn(query: string, column: string): boolean {
   const text = statementKey(query).replace(
     /("(?:[^"]|"")*")|'(?:[^']|'')*'/g,
     (m, quoted) => quoted ?? "''",
@@ -486,8 +486,8 @@ export function verifyFailing(
   after: FingerprintWindow[],
 ): Promise<PostgresVerification | null> {
   return withDbaSpan("db.verify", "verify_failing", proposal.schema, async (span) => {
-    const { reads, writes } = proposal.evidence;
-    const failing = failingStatement(proposal.column, [...reads, ...writes], after);
+    const { reads, writes, watched } = proposal.evidence;
+    const failing = failingStatement(proposal.column, [...reads, ...writes, ...watched], after);
     span.setAttribute("nlqdb.dba.verdict", failing ? "revert" : "pending");
     return failing ? revert(query, proposal, { verdict: "revert", ...failing }) : null;
   });
