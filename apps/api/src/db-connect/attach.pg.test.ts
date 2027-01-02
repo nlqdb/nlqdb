@@ -12,8 +12,8 @@ import { createRequire } from "node:module";
 import { createIndexProposal, openByoPostgres } from "@nlqdb/db";
 import { describe, expect, it, vi } from "vitest";
 import { listProposals, proposalStatement } from "../dba-changes.ts";
-import { OBSERVE_WINDOW_SEC, observeDue } from "../dba-observe.ts";
-import { decideProposal, VERIFY_WINDOW_SEC, verifyDue } from "../dba-verbs.ts";
+import { observeDue } from "../dba-observe.ts";
+import { decideProposal, OBSERVE_WINDOW_SEC, VERIFY_WINDOW_SEC, verifyDue } from "../dba-verbs.ts";
 import { connectByoDb } from "./connect.ts";
 import { BYO_SECRET_REF_SENTINEL } from "./constants.ts";
 import { sqliteD1 } from "./test-sqlite-d1.ts";
@@ -573,17 +573,27 @@ describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", (
       }
       await read("parcels", 40);
       await app.unsafe("RESET ALL", []);
-      const nowSec = Math.floor(Date.now() / 1000);
-      const verdicts = await verifyDue(deps, nowSec + VERIFY_WINDOW_SEC);
+      const applied = await d1
+        .prepare("SELECT max(decided_at) AS at FROM dba_changes WHERE kind = 'retype_column'")
+        .first<{ at: number }>();
+      const nowSec = applied?.at ?? 0;
+      // The first tick past one observe window judges only failing
+      // statements: `tickets` is restored then, not 72 h in; the others wait.
+      const early = await verifyDue(deps, nowSec + OBSERVE_WINDOW_SEC - 1);
+      const first = await verifyDue(deps, nowSec + OBSERVE_WINDOW_SEC);
+      const verdicts = [...first, ...(await verifyDue(deps, nowSec + VERIFY_WINDOW_SEC))];
+      const restoredAfterH = (OBSERVE_WINDOW_SEC / 3600).toFixed(0);
       const byTable = new Map(
         retypes.map((p) => [p.table, verdicts.find((v) => v.id === p.id)?.verification]),
       );
+      expect(early).toEqual([]);
+      expect(first.map((v) => byTable.get("tickets") === v.verification)).toEqual([true]);
       const orders = byTable.get("orders");
       const parcels = byTable.get("parcels");
       const tickets = byTable.get("tickets");
       // biome-ignore lint/suspicious/noConsole: the kind-3 reading belongs in the CI log
       console.log(
-        `Kind 3 through the jobs (synthetic): 3 retypes proposed by dba_observe, applied by the verb; orders ${text[0]?.mb} → ${enumed[0]?.mb} MB; dba_verify kept 1 ${JSON.stringify(orders)}, restored 1 on the injected read regression ${JSON.stringify(parcels)} and 1 whose varchar-typed reads all failed ${JSON.stringify(tickets)}`,
+        `Kind 3 through the jobs (synthetic): 3 retypes proposed by dba_observe, applied by the verb; orders ${text[0]?.mb} → ${enumed[0]?.mb} MB; dba_verify kept 1 ${JSON.stringify(orders)}, restored 1 on the injected read regression ${JSON.stringify(parcels)} and 1 whose varchar-typed reads all failed, ${restoredAfterH} h after its apply (was 72 h) ${JSON.stringify(tickets)}`,
       );
       expect(orders).toMatchObject({ verdict: "keep" });
       expect(parcels).toMatchObject({ verdict: "revert" });

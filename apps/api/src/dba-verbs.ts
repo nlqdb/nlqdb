@@ -41,6 +41,7 @@ import {
   validateByoConnection,
   verifyApplied,
   verifyD1Applied,
+  verifyFailing,
 } from "@nlqdb/db";
 import type { ConnectByoDeps } from "./db-connect/connect.ts";
 import { openSecret } from "./secret-envelope.ts";
@@ -251,6 +252,8 @@ export const D1_RETENTION_SEC = 30 * 24 * 3600;
 // An ISO hour, the unit D1's analytics filter on.
 export const isoHour = (sec: number) => `${new Date(sec * 1000).toISOString().slice(0, 13)}:00:00Z`;
 
+// One day: an observe window spans the app's daily cycle.
+export const OBSERVE_WINDOW_SEC = 24 * 3600;
 // `GLOBAL-043` item 7: 72 h on both engines until the spike measures when each
 // engine's counters settle.
 export const VERIFY_WINDOW_SEC = 72 * 3600;
@@ -269,24 +272,38 @@ type DueRow = {
 
 // Judges each applied proposal whose window has passed and records the
 // verdict; a regression has already been reverted by `verifyApplied` (on a D1,
-// `verifyD1Applied`) when its row turns `reverted`. A row whose DB can't be
-// reached stays due, behind the rows not yet tried (`verify_tried_at`), so it
-// never holds the batch.
+// `verifyD1Applied`) when its row turns `reverted`. A Postgres retype is also
+// checked each tick from one observe window after its apply for statements
+// the enum makes fail (`verifyFailing`): one restores it then, instead of
+// leaving the app's requests failing to the window's end; none leaves it due.
+// A row whose DB can't be reached, or whose early check found nothing, stays
+// due behind the rows not yet tried (`verify_tried_at`), so it never holds
+// the batch.
 export async function verifyDue(
   deps: DecideDeps,
   nowSec: number,
 ): Promise<{ id: number; verification: Verification }[]> {
+  const windowEnd = nowSec - VERIFY_WINDOW_SEC;
   const { results } = await deps.d1
     .prepare(
-      "SELECT c.id, c.database_id AS dbId, d.engine, c.decided_at AS decidedAt, c.proposal, c.verify_from AS verifyFrom, d.connection_blob AS blob FROM dba_changes c JOIN databases d ON d.id = c.database_id WHERE c.status = 'applied' AND c.proposal IS NOT NULL AND c.verified_at IS NULL AND c.decided_at <= ? ORDER BY COALESCE(c.verify_tried_at, 0), c.decided_at, c.id LIMIT ?",
+      "SELECT c.id, c.database_id AS dbId, d.engine, c.decided_at AS decidedAt, c.proposal, c.verify_from AS verifyFrom, d.connection_blob AS blob FROM dba_changes c JOIN databases d ON d.id = c.database_id WHERE c.status = 'applied' AND c.proposal IS NOT NULL AND c.verified_at IS NULL AND (c.decided_at <= ? OR (c.kind = 'retype_column' AND d.engine = 'postgres' AND c.decided_at <= ?)) ORDER BY COALESCE(c.verify_tried_at, 0), c.decided_at, c.id LIMIT ?",
     )
-    .bind(nowSec - VERIFY_WINDOW_SEC, VERIFY_BATCH)
+    .bind(windowEnd, nowSec - OBSERVE_WINDOW_SEC, VERIFY_BATCH)
     .all<DueRow>();
   const verified: { id: number; verification: Verification }[] = [];
   for (const row of results) {
     try {
       const verification =
-        row.engine === "d1" ? await verifyD1Row(deps, row, nowSec) : await verifyRow(deps, row);
+        row.engine === "d1"
+          ? await verifyD1Row(deps, row, nowSec)
+          : await verifyRow(deps, row, row.decidedAt > windowEnd);
+      if (!verification) {
+        await deps.d1
+          .prepare("UPDATE dba_changes SET verify_tried_at = ? WHERE id = ?")
+          .bind(nowSec, row.id)
+          .run();
+        continue;
+      }
       await deps.d1
         .prepare(
           "UPDATE dba_changes SET verification = ?, verified_at = unixepoch(), status = ? WHERE id = ? AND verified_at IS NULL",
@@ -316,8 +333,14 @@ export async function verifyDue(
   return verified;
 }
 
-async function verifyRow(deps: DecideDeps, row: DueRow): Promise<Verification> {
+// `early`: inside the window, so only a retype's failing statements are judged.
+async function verifyRow(
+  deps: DecideDeps,
+  row: DueRow,
+  early: boolean,
+): Promise<Verification | null> {
   const proposal = JSON.parse(row.proposal) as Proposal;
+  if (early && proposal.kind !== "retype_column") return null;
   const fingerprints = judgedFingerprints(proposal);
   if (proposal.kind === "create_index" && !fingerprints.length) return judgeApplied(proposal, []);
   if (!row.verifyFrom) {
@@ -341,7 +364,9 @@ async function verifyRow(deps: DecideDeps, row: DueRow): Promise<Verification> {
       before,
       await snapshotPostgresStatements(query, proposal.schema),
     );
-    return verifyApplied(query, proposal, window);
+    return early && proposal.kind === "retype_column"
+      ? verifyFailing(query, proposal, window)
+      : verifyApplied(query, proposal, window);
   });
 }
 

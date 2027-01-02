@@ -62,7 +62,8 @@ iterate → retro → cleanup loop stand.
      mean + 1.65 σ from the diffed counters and labelled an estimate
      ([pgMustard](https://www.pgmustard.com/blog/approximate-the-p99-of-a-query-with-pgstatstatements)). The verify window is 72 h on
      both engines until the spike measures when each engine's counters
-     settle (Azure: 30 min–72 h). Roles: observe = `pg_read_all_stats` +
+     settle (Azure: 30 min–72 h); a change whose statements fail outright
+     (a retype) reverts from the first tick past one observe window (24 h). Roles: observe = `pg_read_all_stats` +
      `SELECT` on the app's tables (`pg_stats` and `EXPLAIN` cover only
      readable tables); apply = membership in the role that owns the tables
      (Postgres lets only a table's owner create or drop its indexes),

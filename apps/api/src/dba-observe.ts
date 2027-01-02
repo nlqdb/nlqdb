@@ -38,10 +38,15 @@ import {
 } from "@nlqdb/db";
 import { BYO_SECRET_REF_SENTINEL } from "./db-connect/constants.ts";
 import { proposalStatement } from "./dba-changes.ts";
-import { attachedD1, D1_RETENTION_SEC, type DecideDeps, isoHour, onAttached } from "./dba-verbs.ts";
+import {
+  attachedD1,
+  D1_RETENTION_SEC,
+  type DecideDeps,
+  isoHour,
+  OBSERVE_WINDOW_SEC,
+  onAttached,
+} from "./dba-verbs.ts";
 
-// One day: a window spans the app's daily cycle.
-export const OBSERVE_WINDOW_SEC = 24 * 3600;
 // DBs per tick, under Workers Free's 50 subrequests: a Postgres DB is one
 // socket, a D1 up to eight requests (insights, plans, and for a scan its catalog
 // and index keys; for the drops its catalog, index lists, index keys and plans)
