@@ -223,11 +223,10 @@ const WRITES_BY_POSITION = new RegExp(
   "i",
 );
 
-// Pure: the middle value (the mean of the two middle ones for an even count).
-const median = (xs: number[]) => {
+// Pure: the lower and upper middle values (one value twice for an odd count).
+const middles = (xs: number[]): [number, number] => {
   const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 ? (s[m] as number) : ((s[m - 1] as number) + (s[m] as number)) / 2;
+  return [s[(s.length - 1) >> 1] as number, s[s.length >> 1] as number];
 };
 
 // Pure: the statement on the retyped table whose calls now fail, or null. A failed
@@ -241,7 +240,11 @@ const median = (xs: number[]) => {
 // shift can't swing it — and never below the share of all its other
 // statements' calls that held (each capped at its before, so a rise can't
 // lift it; rare ones count, weighted by their calls), so statements the enum
-// makes fail together can't pace each other down. With no pace to
+// makes fail together can't pace each other down. An even count has two
+// middles, and their mean would be half the dominant one's shift: it fails
+// under half the lower middle's pace, and the upper one decides whether its
+// calls are enough to read (a dominant statement's drop can't hide a
+// failure, nor its rise fake one). With no pace to
 // read (it is the table's only statement, or all of them stopped), only a
 // statement gone entirely counts — the window after (≥ 24 h, `verifyFailing`)
 // is never shorter than the observe window. Same text, summed: a client's parameter types
@@ -277,12 +280,12 @@ function failingStatement(
     const read = others.filter((o) => o.before >= MIN_EXPECTED_CALLS);
     const before = others.reduce((n, o) => n + o.before, 0);
     const held = others.reduce((n, o) => n + Math.min(o.after, o.before), 0);
-    const pace = Math.max(
-      read.length ? median(read.map((o) => o.after / o.before)) : 0,
-      before ? held / before : 0,
-    );
+    const floor = before ? held / before : 0;
+    const [low, high] = read.length ? middles(read.map((o) => o.after / o.before)) : [0, 0];
+    const pace = Math.max(low, floor);
+    const readable = Math.max(high, floor);
+    if ((readable > 0 ? t.before * readable : t.before) < MIN_EXPECTED_CALLS) continue;
     const expectedCalls = pace > 0 ? t.before * pace : t.before;
-    if (expectedCalls < MIN_EXPECTED_CALLS) continue;
     const fails = pace > 0 ? t.after < expectedCalls * FAILING_SHARE : t.after === 0;
     if (!fails) continue;
     const share = t.after / expectedCalls;

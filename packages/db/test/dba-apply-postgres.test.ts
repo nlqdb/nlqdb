@@ -518,7 +518,7 @@ describe("judgeRetyped on statements the enum makes fail", () => {
     expect(judgeRetyped(p, after)).toEqual({
       verdict: "revert",
       fingerprint: "s",
-      expectedCalls: 295,
+      expectedCalls: 290,
       afterCalls: 0,
     });
   });
@@ -695,6 +695,51 @@ describe("judgeRetyped's failing-statement corpus", () => {
         [UPDATE, 100, 100],
       ],
       false,
+    ],
+    [
+      "the dominant lookup quadruples, two others",
+      [
+        [BY_ID, 1000, 4000],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the dominant lookup grows 10×, two others",
+      [
+        [BY_ID, 1000, 10000],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "the dominant lookup drops 10×, two others",
+      [
+        [BY_ID, 1000, 100],
+        [BY_STATUS, 100, 100],
+        [UPDATE, 100, 100],
+      ],
+      false,
+    ],
+    [
+      "a varchar parameter fails while the dominant lookup drops 10×, two others",
+      [
+        [BY_ID, 1000, 100],
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 100],
+      ],
+      true,
+    ],
+    [
+      "a varchar parameter fails while the dominant lookup quadruples, two others",
+      [
+        [BY_ID, 1000, 4000],
+        [BY_STATUS, 100, 0],
+        [UPDATE, 100, 100],
+      ],
+      true,
     ],
     [
       "a lookup on id stops (a cache in front)",
