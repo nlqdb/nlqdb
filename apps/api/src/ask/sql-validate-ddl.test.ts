@@ -388,7 +388,7 @@ describe("validateProposalDdl on a retype_column (GLOBAL-043 item 8, kind 3)", (
     },
     columnDefault: { expr: "'open'::text", label: "open" },
     reason: "test",
-    evidence: { rowEstimate: 1, tableBytes: 1, avgWidth: 12, reads: [], writes: [] },
+    evidence: { rowEstimate: 1, tableBytes: 1, avgWidth: 12, reads: [], writes: [], watched: [] },
   };
   const ok = retypeColumnProposal(fields);
   // A field changed with the statements re-rendered from it, as a forged row would carry.

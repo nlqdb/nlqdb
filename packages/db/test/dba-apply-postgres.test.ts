@@ -378,6 +378,7 @@ const retype = (reads: [string, string, number][], writes: [string, string, numb
         meanMs: p95EstimateMs,
         p95EstimateMs,
       })),
+      watched: [],
     },
   });
 

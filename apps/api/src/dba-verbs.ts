@@ -216,10 +216,16 @@ export async function attachedD1(deps: DecideDeps, row: { dbId: string; blob: st
 // Each judged fingerprint's counters at apply: the start of its verify window.
 type VerifyFrom = Record<string, StatementCounters>;
 
-// The fingerprints verify judges the proposal on.
-function judgedFingerprints(proposal: Proposal): string[] {
+// The fingerprints verify judges the proposal on. A retype's watched ones
+// count too: without their counters at apply, a failed one's stale queryid
+// would read as calls made after it (`statementWindow`). A row stored before
+// run 379 carries no `watched`.
+export function judgedFingerprints(proposal: Proposal): string[] {
   if (proposal.kind !== "create_index") {
-    return [...proposal.evidence.reads, ...proposal.evidence.writes].map((w) => w.fingerprint);
+    const watched = proposal.kind === "retype_column" ? (proposal.evidence.watched ?? []) : [];
+    return [...proposal.evidence.reads, ...proposal.evidence.writes, ...watched].map(
+      (w) => w.fingerprint,
+    );
   }
   const fingerprint = proposal.evidence.workload?.fingerprint;
   return fingerprint ? [fingerprint] : [];

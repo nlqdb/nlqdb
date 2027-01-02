@@ -9,11 +9,17 @@
 
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { createIndexProposal, openByoPostgres } from "@nlqdb/db";
+import { createIndexProposal, openByoPostgres, type Proposal } from "@nlqdb/db";
 import { describe, expect, it, vi } from "vitest";
 import { listProposals, proposalStatement } from "../dba-changes.ts";
 import { observeDue } from "../dba-observe.ts";
-import { decideProposal, OBSERVE_WINDOW_SEC, VERIFY_WINDOW_SEC, verifyDue } from "../dba-verbs.ts";
+import {
+  decideProposal,
+  judgedFingerprints,
+  OBSERVE_WINDOW_SEC,
+  VERIFY_WINDOW_SEC,
+  verifyDue,
+} from "../dba-verbs.ts";
 import { connectByoDb } from "./connect.ts";
 import { BYO_SECRET_REF_SENTINEL } from "./constants.ts";
 import { sqliteD1 } from "./test-sqlite-d1.ts";
@@ -618,6 +624,26 @@ describe.skipIf(!url)("enum retypes through the jobs on a synthetic Postgres", (
       await admin.end();
     }
   }, 90_000);
+});
+
+describe("judgedFingerprints", () => {
+  it("keeps a retype's watched statements' counters at apply, so a failed one's stale queryid reads no calls after it", () => {
+    const e = (fingerprint: string) => ({
+      fingerprint,
+      query: `SELECT ${fingerprint}`,
+      calls: 1,
+      meanMs: 1,
+      p95EstimateMs: 1,
+    });
+    const retype = {
+      kind: "retype_column",
+      evidence: { reads: [e("r")], writes: [e("w")], watched: [e("s")] },
+    } as unknown as Proposal;
+    expect(judgedFingerprints(retype)).toEqual(["r", "w", "s"]);
+    // A row stored before `watched` existed.
+    const stored = { kind: "retype_column", evidence: { reads: [e("r")], writes: [] } };
+    expect(judgedFingerprints(stored as unknown as Proposal)).toEqual(["r"]);
+  });
 });
 
 describe("verifyDue on rows it can't reach", () => {

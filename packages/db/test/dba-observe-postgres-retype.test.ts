@@ -4,6 +4,7 @@ import {
   ENUM_JUDGE,
   type FingerprintWindow,
   judgeEnumRetype,
+  judgeRetyped,
   MAX_TABLE_BYTES,
   MIN_AVG_WIDTH,
   observeClosedTextColumns,
@@ -219,5 +220,68 @@ describe("observeClosedTextColumns", () => {
     const unsafe = db(candidate);
     const like = [...window, seen("l", "SELECT id FROM app.orders WHERE status LIKE $1")];
     expect(await observeClosedTextColumns(unsafe.query, "app", like)).toEqual([]);
+  });
+});
+
+describe("observeClosedTextColumns past the heaviest statements", () => {
+  const query: PostgresQueryFn = async (sql, p) => {
+    if (sql.startsWith("DO "))
+      throw new Error(`${ENUM_JUDGE} ${JSON.stringify({ safe: true, judged: 1 })}`);
+    if (sql.includes("json_array_elements_text")) {
+      const sorted = (JSON.parse(String(p[0])) as string[]).sort().map((l) => ({ l }));
+      return { rows: sorted, rowCount: sorted.length };
+    }
+    const rows = [
+      {
+        table_name: "orders",
+        column_name: "status",
+        column_ident: "status",
+        column_type: "text",
+        check_name: "orders_status_check",
+        check_def: "CHECK ((status = ANY (ARRAY['open'::text, 'done'::text])))",
+        default_expr: null,
+        avg_width: 12,
+        row_estimate: 100_000,
+        table_bytes: 8_000_000,
+      },
+    ];
+    return { rows, rowCount: rows.length };
+  };
+  const ran = (fingerprint: string, sql: string, calls: number, totalMs: number) => ({
+    ...seen(fingerprint, sql),
+    calls,
+    totalMs,
+  });
+  // 22 heavy reads that never name the column, then two light ones — one on
+  // the column, one not — past the 20 heaviest.
+  const heavy = Array.from({ length: 22 }, (_, i) =>
+    ran(`h${i}`, `SELECT * FROM app.orders WHERE id = $1 AND shard = ${i}`, 100, 1000 - i),
+  );
+  const BY_STATUS = "SELECT id FROM app.orders WHERE status = $1";
+  const observed = [
+    ...heavy,
+    ran("s", BY_STATUS, 30, 30),
+    ran("t", "SELECT id FROM app.orders WHERE total > $1", 30, 20),
+  ];
+
+  it("keeps watching a light statement on the column, so verify restores it when the enum makes it fail", async () => {
+    const [p] = await observeClosedTextColumns(query, "app", observed);
+    if (!p) throw new Error("no proposal");
+    expect(p.evidence.reads).toHaveLength(20);
+    expect(p.evidence.watched).toEqual([
+      { fingerprint: "s", query: BY_STATUS, calls: 30, meanMs: 1, p95EstimateMs: 2 },
+    ]);
+    // After the retype the light by-status read (a JDBC varchar parameter) fails.
+    const after = observed
+      .filter((w) => w.fingerprint !== "s")
+      .map((w) => ({ ...w, fingerprint: `${w.fingerprint}2` }));
+    expect(judgeRetyped(p, after)).toMatchObject({ verdict: "revert", fingerprint: "s" });
+    // Judged on the 20 heaviest alone, as before, it was kept.
+    const unwatched = { ...p, evidence: { ...p.evidence, watched: [] } };
+    expect(judgeRetyped(unwatched, after).verdict).not.toBe("revert");
+    // A row stored before `watched` existed is judged the same way.
+    const { watched: _, ...stored } = p.evidence;
+    const old = { ...p, evidence: stored } as typeof p;
+    expect(judgeRetyped(old, after).verdict).not.toBe("revert");
   });
 });
